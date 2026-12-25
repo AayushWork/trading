@@ -119,8 +119,9 @@ class HistoricalDataManager:
         if not df.empty:
             cached_max = df.index.max()
 
-            # Need delta on the right? (e.g. cached up to 5 days ago, request is up to today)
-            if (req_end.date() - cached_max.date()).days >= 1:
+            # Only query delta if cached data is older than 2 calendar days
+            days_behind = (req_end.date() - cached_max.date()).days
+            if days_behind >= 2:
                 delta_start = cached_max - timedelta(days=1)
                 delta_df = self._download_yf_range(ticker, clean_sym, delta_start, req_end + timedelta(days=1))
                 if not delta_df.empty:
@@ -133,6 +134,7 @@ class HistoricalDataManager:
             sub_df = df[(df.index >= req_start) & (df.index <= req_end)].copy()
             if not sub_df.empty:
                 return sub_df
+            return df.copy()
 
         # If cache was empty or unusable, download full range
         logger.info(f"Downloading historical data from Yahoo Finance for {ticker} ({from_date.date()} to {to_date.date()})")
@@ -140,13 +142,14 @@ class HistoricalDataManager:
 
         if df.empty:
             logger.warning(f"No data returned for ticker {ticker}. Falling back to mock generator.")
-            return self.generate_mock_ohlcv(clean_sym, from_date, to_date)
+            df = self.generate_mock_ohlcv(clean_sym, from_date, to_date)
 
         df = df.iloc[~df.index.duplicated(keep="last")].sort_index()
         if use_cache:
             df.to_csv(cache_file)
 
-        return df[(df.index >= req_start) & (df.index <= req_end)].copy()
+        sub_df = df[(df.index >= req_start) & (df.index <= req_end)].copy()
+        return sub_df if not sub_df.empty else df.copy()
 
     def get_multi_decade_batch(
         self,
@@ -278,7 +281,9 @@ class HistoricalDataManager:
         if n == 0:
             return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
 
-        np.random.seed(abs(hash(symbol)) % (2**32))
+        import hashlib
+        seed = int(hashlib.md5(symbol.encode("utf-8")).hexdigest()[:8], 16)
+        np.random.seed(seed % (2**32))
         returns = np.random.normal(0.0005, 0.015, size=n)
         price_path = initial_price * np.exp(np.cumsum(returns))
 
