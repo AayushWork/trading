@@ -29,6 +29,7 @@ class RiskConfig:
     max_daily_loss_percent: float = 2.0
     max_open_positions: int = 3
     reward_risk_ratio: float = 2.0
+    sizing_mode: str = "full_capital"
 
 
 @dataclass

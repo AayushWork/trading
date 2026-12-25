@@ -86,11 +86,12 @@ else:
 
 # Initialize Managers
 data_mgr = HistoricalDataManager()
+sizing_mode = "full_capital" if "100%" in sizing_mode_ui else "fixed_risk"
 risk_cfg = RiskConfig(
     initial_capital=initial_capital,
     max_open_positions=max_positions,
+    sizing_mode=sizing_mode,
 )
-sizing_mode = "full_capital" if "100%" in sizing_mode_ui else "fixed_risk"
 risk_mgr = RiskManager(risk_cfg, sizing_mode=sizing_mode)
 
 

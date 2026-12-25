@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Any
 from config.config import RiskConfig
 from src.utils.logger import get_logger
 
@@ -18,9 +18,9 @@ class TradeCheckResult:
 class RiskManager:
     """Enforces mathematical position sizing, per-trade risk limits, and circuit breakers with dynamic compounding."""
 
-    def __init__(self, risk_config: RiskConfig, sizing_mode: str = "full_capital"):
+    def __init__(self, risk_config: RiskConfig, sizing_mode: Optional[str] = None, *args, **kwargs):
         self.config = risk_config
-        self.sizing_mode = sizing_mode  # "full_capital" or "fixed_risk"
+        self.sizing_mode = sizing_mode or getattr(risk_config, "sizing_mode", "full_capital") or kwargs.get("sizing_mode", "full_capital")
         self.current_capital = self.config.initial_capital
         self.daily_realized_pnl = 0.0
         self.daily_unrealized_pnl = 0.0
@@ -86,7 +86,8 @@ class RiskManager:
         else:
             allocated_capital = target_slot_capital
 
-        if self.sizing_mode == "full_capital":
+        mode = getattr(self, "sizing_mode", "full_capital")
+        if mode == "full_capital":
             # 100% Capital Deployment into top momentum leaders
             final_quantity = int(allocated_capital / entry_price)
         else:
