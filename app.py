@@ -73,6 +73,7 @@ universe_preset = st.sidebar.selectbox(
     "Select Stock/ETF Basket",
     [
         "🚀 Nifty 500 High-Growth Multibaggers (Trent, Dixon, Polycab, Titan...)",
+        "🌐 Complete Nifty 500 Index (All 500 Official Stocks - Zero Bias)",
         "📊 Liquid Sectoral & Index ETFs (NIFTYBEES, JUNIORBEES...)",
         "🏆 Nifty 50 Mega-Cap Bluechips (Reliance, TCS, HDFC...)",
         "⚡ Nifty 50 & BankNifty Futures (^NSEI, ^NSEBANK)",
@@ -80,7 +81,9 @@ universe_preset = st.sidebar.selectbox(
     index=0,
 )
 
-if "Multibaggers" in universe_preset:
+if "Complete Nifty 500" in universe_preset:
+    active_default_symbols = StockScreener.get_nifty_500_symbols()
+elif "Multibaggers" in universe_preset:
     active_default_symbols = NIFTY_500_MOMENTUM_GROWTH
 elif "ETFs" in universe_preset:
     active_default_symbols = LIQUID_ETFS

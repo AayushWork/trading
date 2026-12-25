@@ -1,5 +1,8 @@
+import os
+import urllib.request
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
+from pathlib import Path
 import pandas as pd
 
 from src.strategies.base import BaseStrategy, TradeSignal, SignalType
@@ -37,6 +40,41 @@ class StockScreener:
     def __init__(self, data_manager: Optional[HistoricalDataManager] = None, strategy: Optional[BaseStrategy] = None):
         self.data_mgr = data_manager or HistoricalDataManager()
         self.strategy = strategy or EMAMomentumBreakout()
+
+    @staticmethod
+    def get_nifty_500_symbols(cache_file: Optional[Path] = None) -> List[str]:
+        """
+        Dynamically fetches all 500 official constituents of the Nifty 500 index from NSE.
+        Caches locally to avoid unnecessary network latency.
+        """
+        cache_path = cache_file or (Path(__file__).resolve().parent.parent.parent / "data_cache" / "nifty500_constituents.csv")
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if cache_path.exists():
+            try:
+                df = pd.read_csv(cache_path)
+                if "Symbol" in df.columns and len(df) >= 100:
+                    return df["Symbol"].dropna().unique().tolist()
+            except Exception as e:
+                logger.debug(f"Error reading cached Nifty 500: {e}")
+
+        # Fetch live from official NSE Index Archives
+        url = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        req = urllib.request.Request(url, headers=headers)
+
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                df = pd.read_csv(response)
+                if "Symbol" in df.columns:
+                    symbols = df["Symbol"].dropna().unique().tolist()
+                    df.to_csv(cache_path, index=False)
+                    logger.info(f"Dynamically fetched and cached {len(symbols)} Nifty 500 constituents from NSE.")
+                    return symbols
+        except Exception as e:
+            logger.warning(f"Could not reach NSE online index feed: {e}. Using curated default universe.")
+
+        return DEFAULT_UNIVERSE
 
     def scan_and_generate_signals(
         self,
