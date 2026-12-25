@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 import uuid
 
+from src.execution.charges_calculator import IndianMarketChargesCalculator
 from src.utils.logger import get_logger
 
 logger = get_logger("execution.paper_broker")
@@ -48,19 +49,31 @@ class Order:
     status: str  # COMPLETE, REJECTED, CANCELLED
     timestamp: datetime
     pnl: float = 0.0
+    charges: float = 0.0
     reason: str = ""
 
 
 class PaperBroker:
     """Simulates realistic broker order execution with Long, Short, and FnO Leverage support."""
 
-    def __init__(self, initial_capital: float = 100000.0, slippage_pct: float = 0.05):
+    def __init__(
+        self,
+        initial_capital: float = 100000.0,
+        slippage_pct: float = 0.05,
+        is_fno: bool = False,
+        is_options: bool = False,
+        is_intraday: bool = False,
+    ):
         self.initial_capital = initial_capital
         self.cash = initial_capital
         self.slippage_pct = slippage_pct
+        self.is_fno = is_fno
+        self.is_options = is_options
+        self.is_intraday = is_intraday
         self.positions: Dict[str, Position] = {}
         self.order_history: List[Order] = []
         self.total_realized_pnl = 0.0
+        self.total_charges_paid = 0.0
 
     @property
     def portfolio_value(self) -> float:
@@ -225,19 +238,32 @@ class PaperBroker:
         timestamp = timestamp or datetime.now()
         order_id = f"PAPER_{uuid.uuid4().hex[:8].upper()}"
 
+        buy_val = pos.entry_price * pos.quantity
+        fill_price = round(price * (1.0 + (self.slippage_pct / 100.0)), 2) if (pos.position_type == "SHORT" and price > 0) else (round(price * (1.0 - (self.slippage_pct / 100.0)), 2) if price > 0 else pos.current_price)
+        sell_val = fill_price * pos.quantity
+
+        # Calculate exact statutory & brokerage charges for the round-trip trade
+        trade_charges = IndianMarketChargesCalculator.calculate_trade_charges(
+            buy_value=buy_val,
+            sell_value=sell_val,
+            is_fno=self.is_fno,
+            is_options=self.is_options,
+            is_intraday=self.is_intraday,
+        )
+        charge_amt = trade_charges.total_charges
+        self.total_charges_paid += charge_amt
+
         if pos.position_type == "SHORT":
             # Covering Short
-            fill_price = round(price * (1.0 + (self.slippage_pct / 100.0)), 2) if price > 0 else pos.current_price
             realized = (pos.entry_price - fill_price) * pos.quantity * pos.leverage
-            margin_returned = (pos.entry_price * pos.quantity) + realized
+            margin_returned = (pos.entry_price * pos.quantity) + realized - charge_amt
             self.cash += margin_returned
             self.total_realized_pnl += realized
             tx_type = "COVER"
         else:
             # Selling Long
-            fill_price = round(price * (1.0 - (self.slippage_pct / 100.0)), 2) if price > 0 else pos.current_price
             realized = (fill_price - pos.entry_price) * pos.quantity * pos.leverage
-            proceeds = (fill_price * pos.quantity)
+            proceeds = (fill_price * pos.quantity) - charge_amt
             self.cash += proceeds
             self.total_realized_pnl += realized
             tx_type = "SELL"
@@ -255,6 +281,7 @@ class PaperBroker:
             status="COMPLETE",
             timestamp=timestamp,
             pnl=round(realized, 2),
+            charges=round(charge_amt, 2),
             reason=reason,
         )
         self.order_history.append(order)

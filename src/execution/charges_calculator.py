@@ -27,16 +27,28 @@ class TradeCharges:
 
 class IndianMarketChargesCalculator:
     """
-    Calculates exact regulatory charges, brokerage, and taxes matching Zerodha's fee structure:
-    - Brokerage: ₹0 Delivery (CNC) / ₹20 or 0.03% for MIS / Flat ₹20 for FnO
-    - STT (Securities Transaction Tax):
-        - Delivery: 0.1% on Buy & Sell
-        - Intraday / Futures: 0.02% on Sell
-    - Exchange Txn Charges (NSE): 0.00297% for Equity / 0.00173% for Futures
+    Calculates exact regulatory charges, brokerage, and taxes matching Zerodha's fee structure (Post-Budget 2024/SEBI revisions):
+    - Brokerage:
+        - Equity Delivery (CNC): ₹0
+        - Equity Intraday (MIS): 0.03% or ₹20/order whichever is lower (Max ₹40 round-trip)
+        - FnO (Futures & Options): Flat ₹20 per executed order (₹40 round-trip)
+    - STT / CTT (Securities Transaction Tax):
+        - Delivery: 0.1% on Buy & 0.1% on Sell (0.1% of turnover)
+        - Equity Intraday: 0.025% on Sell side only
+        - Futures: 0.02% on Sell side turnover
+        - Options: 0.1% on Sell side premium turnover (revised from 0.0625%)
+    - Exchange Txn Charges (NSE):
+        - Equity: 0.00297% on turnover
+        - Futures: 0.00173% on turnover
+        - Options: 0.03503% on premium turnover
     - GST: 18% on (Brokerage + Exchange Txn Charges + SEBI Charges)
-    - SEBI Turnover Charges: ₹10 per crore (0.0001%)
-    - Stamp Duty (Buy side): 0.015% Delivery / 0.002% Futures
-    - DP Charges (CDSL): ₹15.34 (₹13 + 18% GST) per sell debit (Delivery only)
+    - SEBI Turnover Charges: ₹10 per crore (0.0001% of turnover)
+    - Stamp Duty (Buy side only):
+        - Delivery: 0.015%
+        - Intraday: 0.003%
+        - Futures: 0.002%
+        - Options: 0.003%
+    - DP Charges (CDSL): ₹15.34 (₹13 + 18% GST) per sell debit per scrip per day (Delivery only)
     """
 
     @staticmethod
@@ -44,31 +56,52 @@ class IndianMarketChargesCalculator:
         buy_value: float,
         sell_value: float,
         is_fno: bool = False,
+        is_options: bool = False,
         is_intraday: bool = False,
     ) -> TradeCharges:
         turnover = buy_value + sell_value
 
-        if is_fno:
-            # FnO Futures / Options Brokerage: ₹20 per order (Buy + Sell = ₹40)
+        if is_options:
+            # Options: Flat ₹20/order = ₹40 round-trip
             brokerage = 40.0
-            # STT: 0.02% on sell side
+            # STT: 0.1% on sell side premium
+            stt = round(sell_value * 0.001, 2)
+            # Exchange charge (NSE Options): 0.03503% on premium turnover
+            exchange_txn = round(turnover * 0.0003503, 2)
+            # Stamp duty: 0.003% on buy side
+            stamp_duty = round(buy_value * 0.00003, 2)
+            dp_charges = 0.0
+        elif is_fno:
+            # Futures: Flat ₹20/order = ₹40 round-trip
+            brokerage = 40.0
+            # STT: 0.02% on sell side turnover
             stt = round(sell_value * 0.0002, 2)
-            # Exchange charge (NSE Futures): 0.00173%
+            # Exchange charge (NSE Futures): 0.00173% on turnover
             exchange_txn = round(turnover * 0.0000173, 2)
             # Stamp duty: 0.002% on buy side
             stamp_duty = round(buy_value * 0.00002, 2)
             dp_charges = 0.0
+        elif is_intraday:
+            # Intraday: 0.03% or ₹20/order (₹40 cap)
+            brokerage = min(40.0, turnover * 0.0003)
+            # STT: 0.025% on sell side
+            stt = round(sell_value * 0.00025, 2)
+            # Exchange charge: 0.00297%
+            exchange_txn = round(turnover * 0.0000297, 2)
+            # Stamp duty: 0.003% on buy side
+            stamp_duty = round(buy_value * 0.00003, 2)
+            dp_charges = 0.0
         else:
-            # Equity Delivery: ₹0 Brokerage (Zerodha model)
-            brokerage = 0.0 if not is_intraday else min(40.0, turnover * 0.0003)
-            # STT: 0.1% on buy and sell
+            # Equity Delivery (CNC): ₹0 Brokerage
+            brokerage = 0.0
+            # STT: 0.1% on buy AND 0.1% on sell (0.1% of turnover)
             stt = round((buy_value + sell_value) * 0.001, 2)
             # Exchange charge (NSE Equity): 0.00297%
             exchange_txn = round(turnover * 0.0000297, 2)
             # Stamp duty: 0.015% on buy side
             stamp_duty = round(buy_value * 0.00015, 2)
             # CDSL DP charges: ₹15.34 per delivery sell transaction
-            dp_charges = 15.34 if not is_intraday and sell_value > 0 else 0.0
+            dp_charges = 15.34 if sell_value > 0 else 0.0
 
         # SEBI charges: ₹10 per crore (0.0001%)
         sebi_charges = round(turnover * 0.000001, 2)

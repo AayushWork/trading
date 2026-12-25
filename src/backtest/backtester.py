@@ -52,7 +52,11 @@ class Backtester:
             return {}
 
         is_fno = "FnO" in self.strategy.name or any(s.startswith("^") for s in precomputed.keys())
+        is_options = "Option" in self.strategy.name
         leverage = 3.0 if is_fno else 1.0
+
+        self.broker.is_fno = is_fno
+        self.broker.is_options = is_options
 
         for current_time in all_timestamps:
             # 1. Update compounding equity
@@ -86,12 +90,6 @@ class Backtester:
                 # Handle BUY / LONG Signal
                 if signal.signal_type == SignalType.BUY:
                     if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
-                        pos = self.broker.positions[symbol]
-                        buy_val = pos.quantity * current_price
-                        sell_val = pos.quantity * pos.entry_price
-                        chg = IndianMarketChargesCalculator.calculate_trade_charges(buy_val, sell_val, is_fno=is_fno)
-                        self.total_charges_paid += chg.total_charges
-                        self.broker.cash -= chg.total_charges
                         self.broker.place_sell_order(symbol, price=current_price, reason="Reverse to Long", timestamp=current_time)
 
                     if symbol not in self.broker.positions:
@@ -117,12 +115,6 @@ class Backtester:
                 # Handle SELL / SHORT Signal
                 elif signal.signal_type == SignalType.SELL:
                     if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
-                        pos = self.broker.positions[symbol]
-                        buy_val = pos.quantity * pos.entry_price
-                        sell_val = pos.quantity * current_price
-                        chg = IndianMarketChargesCalculator.calculate_trade_charges(buy_val, sell_val, is_fno=is_fno)
-                        self.total_charges_paid += chg.total_charges
-                        self.broker.cash -= chg.total_charges
                         self.broker.place_sell_order(symbol, price=current_price, reason=signal.reason, timestamp=current_time)
 
                     if is_fno and symbol not in self.broker.positions:
@@ -154,6 +146,16 @@ class Backtester:
                     "open_positions": len(self.broker.positions),
                 }
             )
+
+        # Liquidate open positions at final close price for complete accounting
+        if all_timestamps:
+            final_time = all_timestamps[-1]
+            for symbol in list(self.broker.positions.keys()):
+                if symbol in precomputed and final_time in precomputed[symbol].index:
+                    final_close = float(precomputed[symbol].loc[final_time, "close"])
+                    self.broker.place_sell_order(symbol, price=final_close, reason="Backtest End Liquidation", timestamp=final_time)
+
+        self.total_charges_paid = self.broker.total_charges_paid
 
         return self._generate_report(all_timestamps, is_fno=is_fno)
 
