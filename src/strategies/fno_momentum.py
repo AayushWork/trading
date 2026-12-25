@@ -61,11 +61,15 @@ class FnODirectionalMomentum(BaseStrategy):
         return df
 
     def generate_signal(self, df: pd.DataFrame, symbol: str) -> Optional[TradeSignal]:
-        min_bars = max(self.params["trend_ema"], 40)
-        if len(df) < min_bars:
-            return None
-
-        df_ind = self.calculate_indicators(df)
+        if f"ema_{self.params['fast_ema']}" in df.columns:
+            if len(df) < 2:
+                return None
+            df_ind = df
+        else:
+            min_bars = max(self.params["trend_ema"], 40)
+            if len(df) < min_bars:
+                return None
+            df_ind = self.calculate_indicators(df)
         latest = df_ind.iloc[-1]
         prev = df_ind.iloc[-2]
 

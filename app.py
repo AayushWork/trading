@@ -10,6 +10,7 @@ from src.data.historical import HistoricalDataManager
 from src.strategies.ema_momentum import EMAMomentumBreakout
 from src.strategies.fno_momentum import FnODirectionalMomentum
 from src.strategies.relative_strength import RelativeStrengthMomentum
+from src.strategies.pattern_breakout import ChampionshipPatternBreakout
 from src.risk.risk_manager import RiskManager
 from src.backtest.backtester import Backtester
 from src.screener.screener import (
@@ -32,7 +33,7 @@ st.set_page_config(
 
 st.title("📈 Zerodha Algo Trading System & Multi-Decade Research Lab")
 st.markdown(
-    "Backtest high-alpha momentum across **5Y, 10Y, 15Y, 20Y, and 25Y windows** on Nifty 500 Multibaggers, Sectoral ETFs, and Bluechips."
+    "Backtest Championship Strategies across **5Y, 10Y, 15Y, 20Y, and 25Y windows** on Nifty 500 Multibaggers, Sectoral ETFs, and Bluechips."
 )
 
 # ------------------------------------------------------------------------------
@@ -42,7 +43,7 @@ st.sidebar.header("⚙️ Strategy & Asset Universe")
 
 selected_tab = st.sidebar.radio(
     "Navigation",
-    ["📊 Multi-Period Performance Matrix", "🔍 Interactive Custom Backtest", "📡 Live Stock Screener", "📘 Strategy & Alpha Guide"],
+    ["📊 Multi-Period Performance Matrix", "🔍 Interactive Custom Backtest", "📡 Live Stock Screener", "📘 Championship Playbooks Guide"],
 )
 
 st.sidebar.markdown("---")
@@ -50,7 +51,8 @@ st.sidebar.subheader("🎯 Strategy Selector")
 selected_strat_name = st.sidebar.selectbox(
     "Choose Strategy Engine",
     [
-        "🚀 High-Alpha Relative Strength (Target 25-35%+ CAGR)",
+        "👑 US Investing Champions: Minervini VCP & Breakout Anticipation (25-35%+ CAGR)",
+        "🚀 High-Alpha Relative Strength Momentum (Target 25-35%+ CAGR)",
         "⚡ Nifty/BankNifty 2-Way FnO Trend (Long & Short)",
         "🛡️ Conservative Swing Breakout (Low Drawdown)",
     ],
@@ -93,7 +95,9 @@ max_positions = st.sidebar.slider(
 )
 
 # Initialize Strategy
-if "High-Alpha" in selected_strat_name:
+if "Minervini" in selected_strat_name:
+    strategy = ChampionshipPatternBreakout()
+elif "High-Alpha" in selected_strat_name:
     strategy = RelativeStrengthMomentum()
 elif "FnO" in selected_strat_name:
     strategy = FnODirectionalMomentum()
@@ -114,7 +118,7 @@ risk_mgr = RiskManager(risk_cfg, "full_capital")
 # TAB 1: Multi-Period Performance Matrix (5Y, 10Y, 15Y, 20Y, 25Y)
 # ------------------------------------------------------------------------------
 if selected_tab == "📊 Multi-Period Performance Matrix":
-    st.subheader(f"📊 Quantitative Multi-Period Horizon Study ({strategy.name})")
+    st.subheader(f"📊 Quantitative Multi-Period Horizon Study: {strategy.name}")
     st.markdown(
         f"Evaluates how ₹{initial_capital:,.0f} starting capital compounds across **5, 10, 15, 20, and 25-year horizons** on the selected basket."
     )
@@ -276,7 +280,7 @@ elif selected_tab == "🔍 Interactive Custom Backtest":
 elif selected_tab == "📡 Live Stock Screener":
     st.subheader("📡 Real-Time Setup Screener (Nifty 500 Multibaggers & ETFs)")
     st.markdown(
-        "Scans market universe for **Relative Strength Momentum, EMA Alignment, and Breakouts**."
+        "Scans market universe for **VCP Squeezes, Relative Strength Momentum, and Stage 2 Breakouts**."
     )
 
     if st.button("🔄 Scan Universe Now", type="primary"):
@@ -306,18 +310,26 @@ elif selected_tab == "📡 Live Stock Screener":
 
 
 # ------------------------------------------------------------------------------
-# TAB 4: Strategy & Alpha Guide
+# TAB 4: Championship Playbooks Guide
 # ------------------------------------------------------------------------------
-elif selected_tab == "📘 Strategy & Alpha Guide":
-    st.subheader("📘 Why Midcap Multibaggers & ETFs Outperform Mega-Caps")
+elif selected_tab == "📘 Championship Playbooks Guide":
+    st.subheader("📘 Playbooks of World-Class Investing Champions")
 
     st.markdown(
         """
-        ### 1. The Nifty 50 Cap vs. Midcap 150 Growth
-        - **Nifty 50 Mega-Caps:** Heavy mature conglomerates (TCS, Reliance, HDFC Bank) have a natural growth ceiling (~11%–14% CAGR).
-        - **Nifty 500 / Midcap Momentum:** Leaders like Trent, Dixon, Polycab, and Persistent grow earnings at 25%–40%+ annually, yielding massive multi-year trend runs.
+        ### 1. Mark Minervini (SEPA & Volatility Contraction Pattern - VCP)
+        - **Stage 2 Uptrend:** Price > 50 EMA > 200 EMA.
+        - **VCP Compression:** Successive pullbacks become shallower ($20\% \\to 10\% \\to 4\%$), squeezing volatility.
+        - **Volume Dry-Up:** Volume drops significantly in the tight right side of the base (floating supply exhausted).
+        - **Asymmetric Risk:** Entry right at pivot breakout with stop-loss just 3%–5% below base.
 
-        ### 2. Sectoral & Thematic ETFs
-        - Liquid ETFs like **NIFTYBEES**, **JUNIORBEES** (Nifty Next 50), **BANKBEES**, and **ITBEES** provide clean, zero-company-risk momentum compounding.
+        ### 2. Kristjan Qullamaggie (High Tight Flags & Episodic Pivots)
+        - **Prior Momentum:** +30% to +100% gain over 1–3 months.
+        - **Orderly Flag:** Surfs rising 10/20 EMA with shrinking daily ranges ($\le 15\%$ depth).
+        - **Breakout Trigger:** Break of consolidation pivot high.
+        - **Short Selling:** Failed bounces into declining 20/50 EMA with volume expansion on breakdowns.
+
+        ### 3. Oliver Kell (2020 US Investing Champion: +941% return)
+        - Uses 10 EMA / 20 EMA / 50 EMA compression wedges and base count extensions to ride high-alpha trend waves.
         """
     )

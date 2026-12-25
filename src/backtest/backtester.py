@@ -12,7 +12,7 @@ logger = get_logger("backtest")
 
 
 class Backtester:
-    """Historical event-driven backtesting engine with Long/Short and FnO Futures leverage support."""
+    """High-Performance Historical event-driven backtesting engine with Long/Short and FnO Futures leverage support."""
 
     def __init__(
         self,
@@ -29,20 +29,24 @@ class Backtester:
         self.equity_curve: List[Dict[str, Any]] = []
 
     def run(self, data_feed: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
-        """Runs event-driven backtest over all symbols synchronously across time."""
-        logger.info(f"Starting backtest for {self.strategy.name} on {len(data_feed)} instruments...")
-
+        """Runs fast event-driven backtest with precomputed indicator caching."""
         self.equity_curve = []
+        
+        # Precompute indicators once for all instruments
+        precomputed = {}
+        for s, df in data_feed.items():
+            if len(df) >= 30:
+                precomputed[s] = self.strategy.calculate_indicators(df)
+
         all_timestamps = sorted(
-            list(set(ts for df in data_feed.values() for ts in df.index if not pd.isna(ts)))
+            list(set(ts for df in precomputed.values() for ts in df.index if not pd.isna(ts)))
         )
 
         if not all_timestamps:
             return {}
 
-        min_lookback = max(self.strategy.params.get("trend_ema", 50), 30)
-        is_fno = "FnO" in self.strategy.name or any(s.startswith("^") for s in data_feed.keys())
-        leverage = 3.0 if is_fno else 1.0  # FnO Index Futures operates with ~3x margin leverage
+        is_fno = "FnO" in self.strategy.name or any(s.startswith("^") for s in precomputed.keys())
+        leverage = 3.0 if is_fno else 1.0
 
         for current_time in all_timestamps:
             # 1. Update compounding equity
@@ -50,30 +54,33 @@ class Backtester:
 
             # 2. Update price and trailing stop
             for symbol, pos in list(self.broker.positions.items()):
-                if symbol in data_feed and current_time in data_feed[symbol].index:
-                    current_bar = data_feed[symbol].loc[current_time]
-                    close_price = float(current_bar["close"])
+                if symbol in precomputed and current_time in precomputed[symbol].index:
+                    close_price = float(precomputed[symbol].loc[current_time, "close"])
                     self.broker.update_market_price(symbol, close_price, timestamp=current_time)
 
-            # 3. Evaluate strategy signals
-            for symbol, df in data_feed.items():
-                if current_time not in df.index:
+            # 3. Evaluate strategy signals using precomputed indicators
+            for symbol, df_ind in precomputed.items():
+                if current_time not in df_ind.index:
                     continue
 
-                historical_slice = df.loc[:current_time]
-                if len(historical_slice) < min_lookback:
+                idx_loc = df_ind.index.get_loc(current_time)
+                if isinstance(idx_loc, slice):
+                    idx_loc = idx_loc.stop - 1
+
+                if idx_loc < 30:
                     continue
 
+                # Pass just the last 2 rows (latest and prev) since indicators are already precalculated
+                historical_slice = df_ind.iloc[idx_loc - 1 : idx_loc + 1]
                 signal = self.strategy.generate_signal(historical_slice, symbol)
                 if not signal:
                     continue
 
-                current_price = float(historical_slice.iloc[-1]["close"])
+                current_price = float(df_ind.loc[current_time, "close"])
 
                 # Handle BUY / LONG Signal
                 if signal.signal_type == SignalType.BUY:
                     if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
-                        # Cover short first
                         self.broker.place_sell_order(symbol, price=current_price, reason="Reverse to Long", timestamp=current_time)
 
                     if symbol not in self.broker.positions:
@@ -99,11 +106,9 @@ class Backtester:
                 # Handle SELL / SHORT Signal
                 elif signal.signal_type == SignalType.SELL:
                     if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
-                        # Close long
                         self.broker.place_sell_order(symbol, price=current_price, reason=signal.reason, timestamp=current_time)
 
                     if is_fno and symbol not in self.broker.positions:
-                        # Open 2-way Short Position in FnO mode
                         open_pos_count = len(self.broker.positions)
                         check = self.risk_manager.calculate_position_size(
                             entry_price=signal.entry_price,
