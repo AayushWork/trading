@@ -72,8 +72,8 @@ st.sidebar.subheader("🌐 Asset Universe Preset")
 universe_preset = st.sidebar.selectbox(
     "Select Stock/ETF Basket",
     [
-        "🚀 Nifty 500 High-Growth Multibaggers (Trent, Dixon, Polycab, Titan...)",
         "🌐 Complete Nifty 500 Index (All 500 Official Stocks - Zero Bias)",
+        "🚀 Nifty 500 High-Growth Multibaggers (Trent, Dixon, Polycab, Titan...)",
         "📊 Liquid Sectoral & Index ETFs (NIFTYBEES, JUNIORBEES...)",
         "🏆 Nifty 50 Mega-Cap Bluechips (Reliance, TCS, HDFC...)",
         "⚡ Nifty 50 & BankNifty Futures (^NSEI, ^NSEBANK)",
