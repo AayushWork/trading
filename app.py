@@ -1,4 +1,3 @@
-import streamlit as pd_st
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -46,33 +45,45 @@ initial_capital = st.sidebar.number_input(
     step=10000.0,
 )
 max_risk_pct = st.sidebar.slider(
-    "Max Risk Per Trade (%)", min_value=0.5, max_value=3.0, value=float(config.risk.max_risk_per_trade_percent), step=0.25
+    "Max Risk Per Trade (%)", min_value=0.5, max_value=3.0, value=1.5, step=0.25
 )
 max_positions = st.sidebar.slider(
-    "Max Open Positions", min_value=1, max_value=10, value=int(config.risk.max_open_positions), step=1
+    "Max Open Positions", min_value=2, max_value=10, value=4, step=1
+)
+max_capital_per_pos = st.sidebar.slider(
+    "Max Capital Per Stock (%)", min_value=15, max_value=50, value=25, step=5
 )
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("📐 Strategy Parameters")
+exit_mode = st.sidebar.selectbox(
+    "Exit & Profit Mode",
+    ["Trailing Stop (Trend Riding)", "Fixed Target (1:2 R:R)"],
+    index=0,
+)
 fast_ema = st.sidebar.number_input("Fast EMA", value=20, min_value=5, max_value=50)
 slow_ema = st.sidebar.number_input("Slow EMA", value=50, min_value=20, max_value=100)
 trend_ema = st.sidebar.number_input("Major Trend EMA", value=200, min_value=100, max_value=300)
-rr_ratio = st.sidebar.slider("Reward-to-Risk Ratio", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
+rr_ratio = st.sidebar.slider("Reward-to-Risk Ratio (if Fixed)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
 
 # Initialize Managers
 data_mgr = HistoricalDataManager()
 risk_cfg = RiskConfig(
     initial_capital=initial_capital,
     max_risk_per_trade_percent=max_risk_pct,
+    max_capital_per_trade_percent=float(max_capital_per_pos),
     max_open_positions=max_positions,
     reward_risk_ratio=rr_ratio,
 )
 risk_mgr = RiskManager(risk_cfg)
+
+strat_exit_mode = "trailing" if "Trailing" in exit_mode else "fixed_target"
 strategy = EMAMomentumBreakout(
     params={
         "fast_ema": fast_ema,
         "slow_ema": slow_ema,
         "trend_ema": trend_ema,
+        "exit_mode": strat_exit_mode,
         "reward_risk_ratio": rr_ratio,
     }
 )
@@ -89,24 +100,24 @@ if selected_tab == "📊 Multi-Decade Backtest":
         selected_symbols = st.multiselect(
             "Select Stock Universe for Backtest",
             options=DEFAULT_UNIVERSE,
-            default=["RELIANCE", "TCS", "HDFCBANK", "INFY", "LT", "ICICIBANK"],
+            default=["RELIANCE", "TCS", "HDFCBANK", "INFY", "LT", "ICICIBANK", "SBIN", "BHARTIARTL", "TITAN", "BAJFINANCE"],
         )
     with col2:
         start_year = st.selectbox(
             "Start Year (Backtesting History)",
             options=[2000, 2005, 2010, 2015, 2018, 2020, 2022],
-            index=2,  # Default to 2010 (15+ years)
+            index=0,  # Default to 2000 (25+ years)
         )
     with col3:
         st.write("")
         st.write("")
-        run_btn = st.button("🚀 Run Backtest", use_container_width=True, type="primary")
+        run_btn = st.button("🚀 Run Backtest", type="primary")
 
     from_date = datetime(start_year, 1, 1)
     to_date = datetime.now()
 
     if run_btn and selected_symbols:
-        with st.spinner(f"Downloading historical data & simulating trades from {start_year} to {to_date.year}..."):
+        with st.spinner(f"Downloading multi-decade historical data & simulating trades from {start_year} to {to_date.year}..."):
             data_feed = {}
             for sym in selected_symbols:
                 df = data_mgr.get_multi_decade_data(sym, from_date, to_date)
@@ -161,7 +172,7 @@ if selected_tab == "📊 Multi-Decade Backtest":
                     yaxis_title="Portfolio Value (INR)",
                     template="plotly_dark",
                 )
-                st.plotly_chart(fig_eq, use_container_width=True)
+                st.plotly_chart(fig_eq)
 
             # Interactive Candlestick Chart for Selected Stock
             st.markdown("### 🕯️ Candlestick Chart & Signal Inspection")
@@ -245,7 +256,7 @@ if selected_tab == "📊 Multi-Decade Backtest":
                     xaxis_rangeslider_visible=False,
                     template="plotly_dark",
                 )
-                st.plotly_chart(fig_candle, use_container_width=True)
+                st.plotly_chart(fig_candle)
 
             # Trades Log
             trades = results.get("trades_list", [])
@@ -263,7 +274,7 @@ if selected_tab == "📊 Multi-Decade Backtest":
                     }
                     for t in trades
                 ]
-                st.dataframe(pd.DataFrame(trade_records), use_container_width=True)
+                st.dataframe(pd.DataFrame(trade_records))
 
 
 # ------------------------------------------------------------------------------
@@ -291,7 +302,6 @@ elif selected_tab == "🔍 Live Stock Screener":
             st.markdown("### 📊 Ranked Market Setups")
             st.dataframe(
                 screener_df,
-                use_container_width=True,
                 column_config={
                     "Trend Score": st.column_config.ProgressColumn(
                         "Trend Score", min_value=0, max_value=100, format="%d"
@@ -310,21 +320,15 @@ elif selected_tab == "📘 Strategy & Risk Guide":
 
     st.markdown(
         """
-        ### 1. EMA Momentum & Breakout Rules
-        - **Major Trend Filter:** Stock price must trade above its **200-day EMA**.
-        - **Alignment Filter:** Fast EMA (20) must be above Slow EMA (50).
-        - **Momentum Filter:** RSI (14-period) must sit in the bullish zone between **50 and 75**.
-        - **Entry Trigger:** Close crosses above 20 EMA.
+        ### 1. Why Trailing Stops Generate High CAGR vs Fixed Targets
+        - **Fixed 1:2 Targets:** Cuts winners off at +4% to +6%, missing out on massive multi-month 50%–200%+ trend rallies in leaders like Reliance, TCS, Titan, and Tata Motors.
+        - **Trailing Stop (Trend Riding):** Trails stop-loss behind rising prices (and exits only on 50 EMA break), letting compounding and massive multibaggers do the heavy lifting.
 
-        ### 2. Risk Management & The 1% Formula
-        - **Per-Trade Risk:** Maximum **1.0%** of total account equity is risked per trade (₹1,000 on ₹1,00,000 capital).
-        - **Dynamic Position Sizing:**
-        $$\\text{Shares to Buy} = \\frac{\\text{Max Risk (₹1,000)}}{\\text{Entry Price} - \\text{Stop Loss}}$$
-        - **Reward-to-Risk (R:R):** Minimum **1:2** (e.g. Risk ₹20/share to make ₹40/share).
-        - **Daily Circuit Breaker:** Bot stops trading for the day if total losses exceed **2.0%** of capital.
+        ### 2. Capital Compounding & Dynamic Sizing
+        - **Compounding:** As portfolio value grows (e.g. from ₹1 Lakh to ₹5 Lakhs), position sizing scales up dynamically.
+        - **Risk Per Trade:** Sized dynamically between **1.0% and 1.5%** of current account equity.
 
         ### 3. What Does Multi-Decade Backtesting Tell Us?
-        - **Regime Robustness:** Proves whether the strategy survived the 2008 Financial Crisis, 2020 Crash, and bull/bear cycles.
-        - **Expectation Setting:** Teaches realistic win rates (typically 40–55% for trend following with 1:2 R:R) and maximum drawdowns.
+        - **Regime Robustness:** Proves whether the strategy survived the 2008 Financial Crisis, 2020 Crash, and bull/bear cycles with low drawdowns.
         """
     )

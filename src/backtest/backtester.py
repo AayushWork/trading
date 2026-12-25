@@ -44,14 +44,17 @@ class Backtester:
         min_lookback = max(self.strategy.params.get("trend_ema", 50), 30)
 
         for current_time in all_timestamps:
-            # 1. Update prices for all currently open positions
+            # 1. Update equity for compounding
+            self.risk_manager.set_current_equity(self.broker.portfolio_value)
+
+            # 2. Update prices and trailing stops for open positions
             for symbol, pos in list(self.broker.positions.items()):
                 if symbol in data_feed and current_time in data_feed[symbol].index:
                     current_bar = data_feed[symbol].loc[current_time]
                     close_price = float(current_bar["close"])
-                    self.broker.update_market_price(symbol, close_price, timestamp=current_time)
+                    self.broker.update_market_price(symbol, close_price, timestamp=current_time, trail_sl=True)
 
-            # 2. Evaluate strategy signals for each instrument
+            # 3. Evaluate strategy signals for each instrument
             for symbol, df in data_feed.items():
                 if current_time not in df.index:
                     continue
@@ -73,6 +76,7 @@ class Backtester:
                         stop_loss=signal.stop_loss,
                         target_price=signal.target_price,
                         current_open_positions=open_pos_count,
+                        available_cash=self.broker.cash,
                     )
                     if check.is_allowed and check.quantity > 0:
                         self.broker.place_buy_order(

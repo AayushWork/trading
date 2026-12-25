@@ -197,8 +197,15 @@ class PaperBroker:
         )
         return order
 
-    def update_market_price(self, symbol: str, price: float, timestamp: Optional[datetime] = None):
-        """Updates open position LTP and checks if SL or Target is hit."""
+    def update_market_price(
+        self,
+        symbol: str,
+        price: float,
+        timestamp: Optional[datetime] = None,
+        trail_sl: bool = True,
+        trailing_atr: float = 0.0,
+    ):
+        """Updates open position LTP, trails stop loss, and checks if SL or Target is hit."""
         if symbol not in self.positions:
             return
 
@@ -206,13 +213,24 @@ class PaperBroker:
         pos.current_price = price
         timestamp = timestamp or datetime.now()
 
+        # Trailing stop loss: as price increases, trail stop loss upward
+        if trail_sl and price > pos.entry_price:
+            if trailing_atr > 0:
+                potential_sl = round(price - (1.5 * trailing_atr), 2)
+            else:
+                initial_risk = pos.entry_price - pos.stop_loss if pos.stop_loss > 0 else (0.05 * pos.entry_price)
+                potential_sl = round(price - initial_risk, 2)
+
+            if potential_sl > pos.stop_loss:
+                pos.stop_loss = potential_sl
+
         # Check Stop Loss hit
         if pos.stop_loss > 0 and price <= pos.stop_loss:
             logger.info(f"[PAPER] {symbol} Stop-Loss hit at ₹{price:.2f} (SL: ₹{pos.stop_loss:.2f})")
-            self.place_sell_order(symbol, price=price, reason="Stop Loss Hit", timestamp=timestamp)
+            self.place_sell_order(symbol, price=price, reason="Trailing SL Hit", timestamp=timestamp)
             return
 
-        # Check Target hit
+        # Check Target hit (if target is set)
         if pos.target_price > 0 and price >= pos.target_price:
             logger.info(f"[PAPER] {symbol} Target hit at ₹{price:.2f} (Target: ₹{pos.target_price:.2f})")
             self.place_sell_order(symbol, price=price, reason="Target Hit", timestamp=timestamp)

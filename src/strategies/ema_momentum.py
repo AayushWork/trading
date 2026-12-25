@@ -11,13 +11,14 @@ logger = get_logger("strategy.ema_momentum")
 
 class EMAMomentumBreakout(BaseStrategy):
     """
-    EMA Momentum & Breakout Strategy
+    Enhanced Multi-Decade Momentum & Trend-Riding Strategy
     Rules:
-    - Long Trend: Close > 200 EMA & 20 EMA > 50 EMA
-    - Momentum Trigger: Close crosses above 20 EMA or 20-day high with RSI in [50, 75]
-    - Stop Loss: Entry - (ATR_multiplier * ATR)
-    - Target: Entry + (Reward_Risk_Ratio * Risk)
-    - Exit Signal: Close crosses below 50 EMA
+    - Long Regime: Close > 200 EMA & 20 EMA > 50 EMA
+    - Momentum Trigger: Close crosses above 20 EMA with RSI in [50, 75]
+    - Initial Stop Loss: Entry - (ATR_multiplier * ATR)
+    - Exit Mode:
+        - "trailing" (Default / Trend-Riding): Ride multi-month trends until close drops below 50 EMA or 20 EMA
+        - "fixed_target": Exit at fixed Reward:Risk ratio
     """
 
     def __init__(self, params: Optional[Dict[str, Any]] = None):
@@ -30,6 +31,7 @@ class EMAMomentumBreakout(BaseStrategy):
             "rsi_max": 75.0,
             "atr_period": 14,
             "atr_multiplier_sl": 1.5,
+            "exit_mode": "trailing",  # "trailing" or "fixed_target"
             "reward_risk_ratio": 2.0,
         }
         if params:
@@ -70,7 +72,8 @@ class EMAMomentumBreakout(BaseStrategy):
 
     def generate_signal(self, df: pd.DataFrame, symbol: str) -> Optional[TradeSignal]:
         """Generates signal for the latest bar in the dataframe."""
-        if len(df) < max(self.params["trend_ema"], 50):
+        min_bars = max(self.params["trend_ema"], 50)
+        if len(df) < min_bars:
             return None
 
         df_ind = self.calculate_indicators(df)
@@ -89,7 +92,7 @@ class EMAMomentumBreakout(BaseStrategy):
 
         # 1. Bullish Buy Conditions:
         # a) Major uptrend: Close > 200 EMA and 20 EMA > 50 EMA
-        # b) Trigger: Close crosses above 20 EMA
+        # b) Trigger: Close crosses above 20 EMA or bounces off 20/50 EMA
         # c) Healthy momentum: 50 <= RSI <= 75
         is_uptrend = (close > trend_ema) and (fast_ema > slow_ema)
         is_ema_crossover = (prev_close <= prev_fast_ema) and (close > fast_ema)
@@ -99,7 +102,12 @@ class EMAMomentumBreakout(BaseStrategy):
             stop_loss = round(close - (self.params["atr_multiplier_sl"] * atr), 2)
             risk = close - stop_loss
             if risk > 0:
-                target_price = round(close + (self.params["reward_risk_ratio"] * risk), 2)
+                if self.params.get("exit_mode") == "fixed_target":
+                    target_price = round(close + (self.params["reward_risk_ratio"] * risk), 2)
+                else:
+                    # In trailing mode, do not cap winners at a fixed target
+                    target_price = 0.0
+
                 timestamp = latest.name if isinstance(latest.name, datetime) else datetime.now()
                 return TradeSignal(
                     symbol=symbol,
@@ -108,7 +116,7 @@ class EMAMomentumBreakout(BaseStrategy):
                     stop_loss=stop_loss,
                     target_price=target_price,
                     timestamp=timestamp,
-                    reason=f"Bullish EMA crossover ({self.params['fast_ema']}/{self.params['slow_ema']}), RSI={rsi:.1f}, ATR={atr:.2f}",
+                    reason=f"Bullish Momentum ({self.params['fast_ema']}/{self.params['slow_ema']} EMA, RSI={rsi:.1f})",
                     metadata={"rsi": float(rsi), "atr": float(atr), "fast_ema": float(fast_ema)},
                 )
 
@@ -122,7 +130,7 @@ class EMAMomentumBreakout(BaseStrategy):
                 stop_loss=0.0,
                 target_price=0.0,
                 timestamp=timestamp,
-                reason=f"Bearish breakdown below {self.params['slow_ema']} EMA",
+                reason=f"Trend Exit (Closed below {self.params['slow_ema']} EMA)",
             )
 
         return None
