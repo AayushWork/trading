@@ -23,6 +23,45 @@ class HistoricalDataManager:
         self.cache_dir = cache_dir or (Path(__file__).resolve().parent.parent.parent / "data_cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
+    def _download_yf_range(self, ticker: str, clean_sym: str, start_dt: datetime, end_dt: datetime) -> pd.DataFrame:
+        """Internal helper to download and format OHLCV data from Yahoo Finance."""
+        if yf is None:
+            return self.generate_mock_ohlcv(clean_sym, start_dt, end_dt)
+        try:
+            raw_df = yf.download(
+                ticker,
+                start=start_dt.strftime("%Y-%m-%d"),
+                end=end_dt.strftime("%Y-%m-%d"),
+                progress=False,
+                auto_adjust=True,  # Adjust for splits and dividends
+            )
+            if raw_df.empty:
+                return pd.DataFrame()
+
+            # Flatten MultiIndex columns if present (yfinance v0.2.38+)
+            if isinstance(raw_df.columns, pd.MultiIndex):
+                raw_df.columns = [col[0].lower() for col in raw_df.columns]
+            else:
+                raw_df.columns = [str(c).lower() for c in raw_df.columns]
+
+            if not all(col in raw_df.columns for col in ["open", "high", "low", "close"]):
+                return pd.DataFrame()
+
+            if "volume" not in raw_df.columns:
+                raw_df["volume"] = 0
+
+            df = raw_df[["open", "high", "low", "close", "volume"]].copy()
+            df.index = pd.to_datetime(df.index)
+            if df.index.tz is not None:
+                df.index = df.index.tz_localize(None)
+            df.index.name = "date"
+            df.sort_index(inplace=True)
+            df.dropna(inplace=True)
+            return df
+        except Exception as e:
+            logger.warning(f"Error downloading {ticker} from Yahoo Finance: {e}")
+            return pd.DataFrame()
+
     def get_multi_decade_data(
         self,
         symbol: str,
@@ -32,59 +71,85 @@ class HistoricalDataManager:
         use_cache: bool = True,
     ) -> pd.DataFrame:
         """
-        Fetches 10-30+ years of adjusted historical data via Yahoo Finance.
-        Supports standard NSE tickers (e.g. RELIANCE.NS, TCS.NS, ^NSEI).
+        Fetches 10-30+ years of adjusted historical data via Yahoo Finance with smart incremental delta caching.
+        If cached data exists up to recent dates, only missing delta dates are fetched and merged into local cache.
         """
         clean_sym = symbol.replace(".NS", "").replace(".BO", "").strip()
         ticker = f"{clean_sym}{exchange_suffix}" if not clean_sym.startswith("^") else clean_sym
 
-        cache_file = (
-            self.cache_dir
-            / f"{clean_sym}_yf_{from_date.strftime('%Y%m%d')}_{to_date.strftime('%Y%m%d')}.csv"
-        )
+        cache_file = self.cache_dir / f"{clean_sym}_historical.csv"
 
-        if use_cache and cache_file.exists():
-            logger.debug(f"Loading {clean_sym} multi-decade data from cache: {cache_file.name}")
-            df = pd.read_csv(cache_file, parse_dates=["date"], index_col="date")
-            return df
+        df = pd.DataFrame()
+        if use_cache:
+            # 1. Try canonical cache file
+            if cache_file.exists():
+                try:
+                    df = pd.read_csv(cache_file, parse_dates=["date"], index_col="date")
+                except Exception as e:
+                    logger.debug(f"Failed reading cache for {clean_sym}: {e}")
+                    df = pd.DataFrame()
 
-        if yf is None:
-            logger.warning("yfinance package not found. Generating mock historical data.")
-            return self.generate_mock_ohlcv(clean_sym, from_date, to_date)
+            # 2. Try legacy date-based cache file if canonical does not exist
+            if df.empty:
+                legacy_files = sorted(self.cache_dir.glob(f"{clean_sym}_yf_*.csv"))
+                if legacy_files:
+                    try:
+                        df = pd.read_csv(legacy_files[-1], parse_dates=["date"], index_col="date")
+                        if not df.empty:
+                            df.to_csv(cache_file)
+                    except Exception as e:
+                        logger.debug(f"Failed reading legacy cache for {clean_sym}: {e}")
 
-        try:
-            logger.info(f"Downloading historical data from Yahoo Finance for {ticker} ({from_date.date()} to {to_date.date()})")
-            raw_df = yf.download(
-                ticker,
-                start=from_date.strftime("%Y-%m-%d"),
-                end=to_date.strftime("%Y-%m-%d"),
-                progress=False,
-                auto_adjust=True,  # Adjust for splits and dividends
-            )
-
-            if raw_df.empty:
-                logger.warning(f"No data returned for ticker {ticker}. Falling back to mock generator.")
-                return self.generate_mock_ohlcv(clean_sym, from_date, to_date)
-
-            # Flatten MultiIndex columns if present (yfinance v0.2.38+)
-            if isinstance(raw_df.columns, pd.MultiIndex):
-                raw_df.columns = [col[0].lower() for col in raw_df.columns]
-            else:
-                raw_df.columns = [str(c).lower() for c in raw_df.columns]
-
-            df = raw_df[["open", "high", "low", "close", "volume"]].copy()
+        # Ensure index is timezone-naive datetime
+        if not df.empty:
             df.index = pd.to_datetime(df.index)
-            df.index.name = "date"
-            df.sort_index(inplace=True)
-            df.dropna(inplace=True)
+            if df.index.tz is not None:
+                df.index = df.index.tz_localize(None)
 
-            if use_cache:
-                df.to_csv(cache_file)
+        req_start = pd.to_datetime(from_date)
+        req_end = pd.to_datetime(to_date)
 
-            return df
-        except Exception as e:
-            logger.warning(f"Failed to download {ticker} from Yahoo Finance: {e}. Using mock data.")
+        # If we have cached data, check delta needs
+        if not df.empty:
+            cached_min = df.index.min()
+            cached_max = df.index.max()
+
+            # Need delta on the right? (e.g. cached up to 5 days ago, request is up to today)
+            if (req_end.date() - cached_max.date()).days >= 1:
+                delta_start = cached_max - timedelta(days=1)
+                delta_df = self._download_yf_range(ticker, clean_sym, delta_start, req_end + timedelta(days=1))
+                if not delta_df.empty:
+                    df = pd.concat([df, delta_df])
+                    df = df[~df.index.duplicated(keep="last")].sort_index()
+                    if use_cache:
+                        df.to_csv(cache_file)
+
+            # Need delta on the left? (e.g. cached from 2010, request starts in 2000)
+            if (cached_min.date() - req_start.date()).days > 5:
+                delta_df = self._download_yf_range(ticker, clean_sym, req_start, cached_min + timedelta(days=1))
+                if not delta_df.empty:
+                    df = pd.concat([delta_df, df])
+                    df = df[~df.index.duplicated(keep="last")].sort_index()
+                    if use_cache:
+                        df.to_csv(cache_file)
+
+            # Slice requested range
+            sub_df = df.loc[(df.index >= req_start) & (df.index <= req_end)].copy()
+            if not sub_df.empty:
+                return sub_df
+
+        # If cache was empty or unusable, download full range
+        logger.info(f"Downloading historical data from Yahoo Finance for {ticker} ({from_date.date()} to {to_date.date()})")
+        df = self._download_yf_range(ticker, clean_sym, req_start, req_end + timedelta(days=1))
+
+        if df.empty:
+            logger.warning(f"No data returned for ticker {ticker}. Falling back to mock generator.")
             return self.generate_mock_ohlcv(clean_sym, from_date, to_date)
+
+        if use_cache:
+            df.to_csv(cache_file)
+
+        return df.loc[(df.index >= req_start) & (df.index <= req_end)].copy()
 
     def get_multi_decade_batch(
         self,
