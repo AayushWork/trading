@@ -124,17 +124,13 @@ class StockScreener:
         from_date = to_date - timedelta(days=lookback_days)
 
         results = []
+        batch_feed = self.data_mgr.get_multi_decade_batch(symbols, from_date, to_date)
 
         for sym in symbols:
+            if sym not in batch_feed:
+                continue
+            df = batch_feed[sym]
             try:
-                df = self.data_mgr.get_historical_candles(
-                    symbol=sym,
-                    instrument_token=0,
-                    from_date=from_date,
-                    to_date=to_date,
-                    interval="day",
-                )
-
                 if df.empty or len(df) < 150:
                     continue
 
