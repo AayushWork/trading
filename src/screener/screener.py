@@ -1,0 +1,126 @@
+from typing import List, Dict, Any, Optional
+from datetime import datetime, timedelta
+import pandas as pd
+
+from src.strategies.ema_momentum import EMAMomentumBreakout
+from src.data.historical import HistoricalDataManager
+from src.utils.logger import get_logger
+
+logger = get_logger("screener")
+
+# Extended Indian Market Universe (Nifty 50 Core Leaders)
+DEFAULT_UNIVERSE = [
+    "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK",
+    "ITC", "LT", "SBIN", "BHARTIARTL", "KOTAKBANK",
+    "HINDUNILVR", "AXISBANK", "BAJFINANCE", "ASIANPAINT", "MARUTI",
+    "TITAN", "SUNPHARMA", "TATAMOTORS", "TATASTEEL", "NTPC",
+    "POWERGRID", "M&M", "ADANIENT", "ADANIPORTS", "ULTRACEMCO"
+]
+
+
+class StockScreener:
+    """Scans and ranks market universe for high-probability setups."""
+
+    def __init__(self, data_manager: Optional[HistoricalDataManager] = None, strategy: Optional[EMAMomentumBreakout] = None):
+        self.data_mgr = data_manager or HistoricalDataManager()
+        self.strategy = strategy or EMAMomentumBreakout()
+
+    def scan_universe(
+        self,
+        symbols: Optional[List[str]] = None,
+        lookback_days: int = 400,
+    ) -> pd.DataFrame:
+        """Scans list of stocks and returns actionable setups with risk levels."""
+        symbols = symbols or DEFAULT_UNIVERSE
+        logger.info(f"Scanning {len(symbols)} stocks for trade setups...")
+
+        to_date = datetime.now()
+        from_date = to_date - timedelta(days=lookback_days)
+
+        results = []
+
+        for sym in symbols:
+            try:
+                df = self.data_mgr.get_historical_candles(
+                    symbol=sym,
+                    instrument_token=0,
+                    from_date=from_date,
+                    to_date=to_date,
+                    interval="day",
+                )
+
+                if df.empty or len(df) < 200:
+                    continue
+
+                df_ind = self.strategy.calculate_indicators(df)
+                latest = df_ind.iloc[-1]
+                prev = df_ind.iloc[-2]
+
+                close = float(latest["close"])
+                ema_20 = float(latest["ema_20"])
+                ema_50 = float(latest["ema_50"])
+                ema_200 = float(latest["ema_200"])
+                rsi = float(latest["rsi"])
+                atr = float(latest["atr"])
+                volume = float(latest["volume"])
+
+                # Check Signal
+                signal = self.strategy.generate_signal(df, sym)
+
+                # Classify Setup Stage
+                if signal and signal.signal_type.value == "BUY":
+                    status = "🟢 BUY TRIGGER"
+                    sl = signal.stop_loss
+                    target = signal.target_price
+                    action = "Enter Long (Momentum Breakout)"
+                elif close > ema_200 and ema_20 > ema_50 and close >= ema_20:
+                    status = "🟡 STRONG UPTREND"
+                    sl = round(close - (1.5 * atr), 2)
+                    target = round(close + (3.0 * atr), 2)
+                    action = "Watch for 20 EMA Bounce"
+                elif close > ema_200 and close < ema_20 and close >= ema_50:
+                    status = "🟠 PULLBACK IN UPTREND"
+                    sl = round(close - (1.5 * atr), 2)
+                    target = round(close + (3.0 * atr), 2)
+                    action = "Near 50 EMA Support"
+                else:
+                    status = "⚪ WEAK / AVOID"
+                    sl = 0.0
+                    target = 0.0
+                    action = "Below Key Averages"
+
+                # Trend Score (0 to 100)
+                score = 0
+                if close > ema_200:
+                    score += 30
+                if ema_20 > ema_50:
+                    score += 25
+                if close > ema_20:
+                    score += 20
+                if 50 <= rsi <= 70:
+                    score += 25
+
+                results.append(
+                    {
+                        "Symbol": sym,
+                        "Status": status,
+                        "LTP (₹)": round(close, 2),
+                        "RSI": round(rsi, 1),
+                        "20 EMA (₹)": round(ema_20, 2),
+                        "50 EMA (₹)": round(ema_50, 2),
+                        "200 EMA (₹)": round(ema_200, 2),
+                        "Stop Loss (₹)": sl if sl > 0 else "-",
+                        "Target (₹)": target if target > 0 else "-",
+                        "Trend Score": score,
+                        "Action Plan": action,
+                    }
+                )
+            except Exception as e:
+                logger.debug(f"Error scanning {sym}: {e}")
+
+        res_df = pd.DataFrame(results)
+        if not res_df.empty:
+            res_df.sort_values(by="Trend Score", ascending=False, inplace=True)
+            res_df.reset_index(drop=True, inplace=True)
+
+        return res_df

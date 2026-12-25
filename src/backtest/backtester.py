@@ -12,7 +12,7 @@ logger = get_logger("backtest")
 
 
 class Backtester:
-    """Historical event-driven backtesting engine for strategies."""
+    """Historical event-driven backtesting engine for multi-decade analysis."""
 
     def __init__(
         self,
@@ -26,12 +26,13 @@ class Backtester:
         self.initial_capital = initial_capital
         self.slippage_pct = slippage_pct
         self.broker = PaperBroker(initial_capital=initial_capital, slippage_pct=slippage_pct)
+        self.equity_curve: List[Dict[str, Any]] = []
 
     def run(self, data_feed: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
         """Runs event-driven backtest over all symbols synchronously across time."""
         logger.info(f"Starting backtest for {self.strategy.name} on {len(data_feed)} instruments...")
 
-        # Align all dates across instruments
+        self.equity_curve = []
         all_timestamps = sorted(
             list(set(ts for df in data_feed.values() for ts in df.index if not pd.isna(ts)))
         )
@@ -47,7 +48,7 @@ class Backtester:
             for symbol, pos in list(self.broker.positions.items()):
                 if symbol in data_feed and current_time in data_feed[symbol].index:
                     current_bar = data_feed[symbol].loc[current_time]
-                    close_price = current_bar["close"]
+                    close_price = float(current_bar["close"])
                     self.broker.update_market_price(symbol, close_price, timestamp=current_time)
 
             # 2. Evaluate strategy signals for each instrument
@@ -63,7 +64,7 @@ class Backtester:
                 if not signal:
                     continue
 
-                current_price = historical_slice.iloc[-1]["close"]
+                current_price = float(historical_slice.iloc[-1]["close"])
 
                 if signal.signal_type == SignalType.BUY and symbol not in self.broker.positions:
                     open_pos_count = len(self.broker.positions)
@@ -91,10 +92,20 @@ class Backtester:
                         timestamp=current_time,
                     )
 
-        return self._generate_report()
+            # Record daily equity point
+            self.equity_curve.append(
+                {
+                    "date": current_time,
+                    "portfolio_value": self.broker.portfolio_value,
+                    "cash": self.broker.cash,
+                    "open_positions": len(self.broker.positions),
+                }
+            )
 
-    def _generate_report(self) -> Dict[str, Any]:
-        """Calculates performance analytics from the trade log."""
+        return self._generate_report(all_timestamps)
+
+    def _generate_report(self, all_timestamps: List[datetime]) -> Dict[str, Any]:
+        """Calculates multi-decade performance analytics, CAGR, Sharpe, and Drawdown."""
         trades = [o for o in self.broker.order_history if o.transaction_type == "SELL"]
         total_trades = len(trades)
         winning_trades = [t for t in trades if t.pnl > 0]
@@ -112,11 +123,42 @@ class Backtester:
         final_portfolio_value = self.broker.portfolio_value
         total_return_pct = ((final_portfolio_value - self.initial_capital) / self.initial_capital) * 100.0
 
+        # Calculate CAGR & Drawdown from equity curve
+        eq_df = pd.DataFrame(self.equity_curve)
+        cagr_pct = 0.0
+        max_drawdown_pct = 0.0
+        sharpe_ratio = 0.0
+
+        if not eq_df.empty:
+            eq_df.set_index("date", inplace=True)
+            # Duration in years
+            start_dt = eq_df.index[0]
+            end_dt = eq_df.index[-1]
+            years = max((end_dt - start_dt).days / 365.25, 0.1)
+
+            if final_portfolio_value > 0:
+                cagr_pct = (((final_portfolio_value / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
+
+            # Drawdown
+            rolling_max = eq_df["portfolio_value"].cummax()
+            drawdowns = (eq_df["portfolio_value"] - rolling_max) / rolling_max * 100.0
+            max_drawdown_pct = abs(float(drawdowns.min())) if not drawdowns.empty else 0.0
+
+            # Daily Sharpe ratio (assuming 6% annual risk-free rate)
+            daily_returns = eq_df["portfolio_value"].pct_change().dropna()
+            if len(daily_returns) > 1 and daily_returns.std() > 0:
+                rf_daily = (1 + 0.06) ** (1 / 252) - 1
+                excess_returns = daily_returns - rf_daily
+                sharpe_ratio = float((excess_returns.mean() / daily_returns.std()) * np.sqrt(252))
+
         report = {
             "initial_capital": self.initial_capital,
             "final_portfolio_value": round(final_portfolio_value, 2),
             "net_profit": round(net_profit, 2),
             "total_return_pct": round(total_return_pct, 2),
+            "cagr_pct": round(cagr_pct, 2),
+            "max_drawdown_pct": round(max_drawdown_pct, 2),
+            "sharpe_ratio": round(sharpe_ratio, 2),
             "total_trades": total_trades,
             "win_count": win_count,
             "loss_count": loss_count,
@@ -125,5 +167,7 @@ class Backtester:
             "gross_loss": round(gross_loss, 2),
             "profit_factor": round(profit_factor, 2),
             "open_positions": len(self.broker.positions),
+            "equity_df": eq_df,
+            "trades_list": trades,
         }
         return report

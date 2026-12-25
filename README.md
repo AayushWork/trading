@@ -100,7 +100,14 @@ Customize trading watchlist, risk limits, and strategy parameters in [`config/se
 
 ## 📖 Usage
 
-### 1. Run Interactive Authentication (For Live Mode)
+### 1. Launch the Local Web Dashboard (Recommended)
+Launch the interactive web UI for multi-decade backtesting, candlestick charts, and live stock screening (runs directly on your local machine):
+```bash
+streamlit run app.py
+```
+*Opens automatically in your browser at `http://localhost:8501`.*
+
+### 2. Run Interactive Authentication (For Live Mode)
 Zerodha access tokens are valid for one trading day. To authenticate and cache your daily token:
 ```bash
 python main.py --auth
