@@ -35,23 +35,36 @@ class Backtester:
         self.total_charges_paid = 0.0
 
     def run(self, data_feed: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
-        """Runs fast event-driven backtest with precomputed indicator caching."""
+        """Runs ultra-fast event-driven backtest using vectorized signal indexing and O(1) price lookups."""
         self.equity_curve = []
         self.total_charges_paid = 0.0
-        
-        precomputed = {}
+
+        # Precompute vectorized signals & fast O(1) price lookup tables
+        signals_by_date: Dict[Any, List[TradeSignal]] = {}
+        close_prices: Dict[str, Dict[Any, float]] = {}
+        all_timestamps_set = set()
+
         for s, df in data_feed.items():
-            if len(df) >= 30:
-                precomputed[s] = self.strategy.calculate_indicators(df)
+            if len(df) < 30:
+                continue
 
-        all_timestamps = sorted(
-            list(set(ts for df in precomputed.values() for ts in df.index if not pd.isna(ts)))
-        )
+            # Fast O(1) close price dictionary
+            close_dict = dict(zip(df.index, df["close"].astype(float)))
+            close_prices[s] = close_dict
+            all_timestamps_set.update(df.index)
 
+            # Vectorized signals
+            sym_signals = self.strategy.generate_signals_vectorized(df, s)
+            for ts, sig in sym_signals.items():
+                if ts not in signals_by_date:
+                    signals_by_date[ts] = []
+                signals_by_date[ts].append(sig)
+
+        all_timestamps = sorted(list(all_timestamps_set))
         if not all_timestamps:
             return {}
 
-        is_fno = "FnO" in self.strategy.name or any(s.startswith("^") for s in precomputed.keys())
+        is_fno = "FnO" in self.strategy.name or any(s.startswith("^") for s in close_prices.keys())
         is_options = "Option" in self.strategy.name
         leverage = 3.0 if is_fno else 1.0
 
@@ -62,80 +75,68 @@ class Backtester:
             # 1. Update compounding equity
             self.risk_manager.set_current_equity(self.broker.portfolio_value)
 
-            # 2. Update price and trailing stop
+            # 2. Update price and trailing stop ONLY for active open positions
             for symbol, pos in list(self.broker.positions.items()):
-                if symbol in precomputed and current_time in precomputed[symbol].index:
-                    close_price = float(precomputed[symbol].loc[current_time, "close"])
-                    self.broker.update_market_price(symbol, close_price, timestamp=current_time)
+                sym_prices = close_prices.get(symbol)
+                if sym_prices and current_time in sym_prices:
+                    self.broker.update_market_price(symbol, sym_prices[current_time], timestamp=current_time)
 
-            # 3. Evaluate strategy signals
-            for symbol, df_ind in precomputed.items():
-                if current_time not in df_ind.index:
-                    continue
+            # 3. Process signals ONLY for symbols that fired a trigger on this date
+            day_signals = signals_by_date.get(current_time)
+            if day_signals:
+                for signal in day_signals:
+                    symbol = signal.symbol
+                    current_price = close_prices[symbol].get(current_time, signal.entry_price)
 
-                idx_loc = df_ind.index.get_loc(current_time)
-                if isinstance(idx_loc, slice):
-                    idx_loc = idx_loc.stop - 1
+                    # Handle BUY / LONG Signal
+                    if signal.signal_type == SignalType.BUY:
+                        if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
+                            self.broker.place_sell_order(symbol, price=current_price, reason="Reverse to Long", timestamp=current_time)
 
-                if idx_loc < 30:
-                    continue
-
-                historical_slice = df_ind.iloc[idx_loc - 1 : idx_loc + 1]
-                signal = self.strategy.generate_signal(historical_slice, symbol)
-                if not signal:
-                    continue
-
-                current_price = float(df_ind.loc[current_time, "close"])
-
-                # Handle BUY / LONG Signal
-                if signal.signal_type == SignalType.BUY:
-                    if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
-                        self.broker.place_sell_order(symbol, price=current_price, reason="Reverse to Long", timestamp=current_time)
-
-                    if symbol not in self.broker.positions:
-                        open_pos_count = len(self.broker.positions)
-                        check = self.risk_manager.calculate_position_size(
-                            entry_price=signal.entry_price,
-                            stop_loss=signal.stop_loss,
-                            target_price=signal.target_price,
-                            current_open_positions=open_pos_count,
-                            available_cash=self.broker.cash,
-                        )
-                        if check.is_allowed and check.quantity > 0:
-                            self.broker.place_buy_order(
-                                symbol=symbol,
-                                quantity=check.quantity,
-                                price=signal.entry_price,
+                        if symbol not in self.broker.positions:
+                            open_pos_count = len(self.broker.positions)
+                            check = self.risk_manager.calculate_position_size(
+                                entry_price=signal.entry_price,
                                 stop_loss=signal.stop_loss,
                                 target_price=signal.target_price,
-                                leverage=leverage,
-                                timestamp=current_time,
+                                current_open_positions=open_pos_count,
+                                available_cash=self.broker.cash,
                             )
+                            if check.is_allowed and check.quantity > 0:
+                                self.broker.place_buy_order(
+                                    symbol=symbol,
+                                    quantity=check.quantity,
+                                    price=signal.entry_price,
+                                    stop_loss=signal.stop_loss,
+                                    target_price=signal.target_price,
+                                    leverage=leverage,
+                                    timestamp=current_time,
+                                )
 
-                # Handle SELL / SHORT Signal
-                elif signal.signal_type == SignalType.SELL:
-                    if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
-                        self.broker.place_sell_order(symbol, price=current_price, reason=signal.reason, timestamp=current_time)
+                    # Handle SELL / SHORT Signal
+                    elif signal.signal_type == SignalType.SELL:
+                        if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
+                            self.broker.place_sell_order(symbol, price=current_price, reason=signal.reason, timestamp=current_time)
 
-                    if is_fno and symbol not in self.broker.positions:
-                        open_pos_count = len(self.broker.positions)
-                        check = self.risk_manager.calculate_position_size(
-                            entry_price=signal.entry_price,
-                            stop_loss=signal.stop_loss,
-                            target_price=signal.target_price,
-                            current_open_positions=open_pos_count,
-                            available_cash=self.broker.cash,
-                        )
-                        if check.is_allowed and check.quantity > 0:
-                            self.broker.place_short_order(
-                                symbol=symbol,
-                                quantity=check.quantity,
-                                price=signal.entry_price,
+                        if is_fno and symbol not in self.broker.positions:
+                            open_pos_count = len(self.broker.positions)
+                            check = self.risk_manager.calculate_position_size(
+                                entry_price=signal.entry_price,
                                 stop_loss=signal.stop_loss,
                                 target_price=signal.target_price,
-                                leverage=leverage,
-                                timestamp=current_time,
+                                current_open_positions=open_pos_count,
+                                available_cash=self.broker.cash,
                             )
+                            if check.is_allowed and check.quantity > 0:
+                                self.broker.place_short_order(
+                                    symbol=symbol,
+                                    quantity=check.quantity,
+                                    price=signal.entry_price,
+                                    stop_loss=signal.stop_loss,
+                                    target_price=signal.target_price,
+                                    leverage=leverage,
+                                    timestamp=current_time,
+                                )
 
             # Record daily equity point
             self.equity_curve.append(
@@ -151,8 +152,9 @@ class Backtester:
         if all_timestamps:
             final_time = all_timestamps[-1]
             for symbol in list(self.broker.positions.keys()):
-                if symbol in precomputed and final_time in precomputed[symbol].index:
-                    final_close = float(precomputed[symbol].loc[final_time, "close"])
+                sym_prices = close_prices.get(symbol)
+                if sym_prices and final_time in sym_prices:
+                    final_close = sym_prices[final_time]
                     self.broker.place_sell_order(symbol, price=final_close, reason="Backtest End Liquidation", timestamp=final_time)
 
         self.total_charges_paid = self.broker.total_charges_paid

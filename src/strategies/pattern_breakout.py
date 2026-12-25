@@ -165,3 +165,82 @@ class ChampionshipPatternBreakout(BaseStrategy):
                 )
 
         return None
+
+    def generate_signals_vectorized(self, df: pd.DataFrame, symbol: str) -> Dict[Any, TradeSignal]:
+        """Vectorized signal generation for the entire time series."""
+        df_ind = self.calculate_indicators(df) if "pivot_high" not in df.columns else df
+        if len(df_ind) < 2:
+            return {}
+
+        close = df_ind["close"].values
+        prev_close = df_ind["close"].shift(1).values
+        fast_p = self.params["fast_ema"]
+        mid_p = self.params["mid_ema"]
+        slow_p = self.params["slow_ema"]
+        trend_p = self.params["trend_ema"]
+
+        fast_ema = df_ind[f"ema_{fast_p}"].values
+        mid_ema = df_ind[f"ema_{mid_p}"].values
+        slow_ema = df_ind[f"ema_{slow_p}"].values
+        trend_ema = df_ind[f"ema_{trend_p}"].values
+
+        pivot_high = df_ind["pivot_high"].values
+        pivot_low = df_ind["pivot_low"].values
+        prev_atr_ratio = df_ind["atr_ratio"].shift(1).fillna(1.0).values
+        atr_ratio = df_ind["atr_ratio"].fillna(1.0).values
+        atr_20 = df_ind["atr_20"].fillna(0.02 * df_ind["close"]).values
+        timestamps = df_ind.index
+
+        # Bullish conditions (vectorized)
+        is_stage_2 = (close > slow_ema) & (close > trend_ema) & (slow_ema > trend_ema)
+        had_vcp = (prev_atr_ratio <= self.params["vcp_atr_compression_ratio"]) | ((pivot_high - pivot_low) / np.where(close == 0, 1.0, close) < 0.12)
+        is_breakout = (prev_close <= pivot_high) & (close > pivot_high)
+        buy_mask = is_stage_2 & (had_vcp | ((close > fast_ema) & (fast_ema > mid_ema))) & is_breakout
+
+        # Bearish conditions (vectorized)
+        is_stage_4 = (close < slow_ema) & (close < trend_ema)
+        is_breakdown = (prev_close >= pivot_low) & (close < pivot_low)
+        sell_mask = is_stage_4 & is_breakdown
+
+        signals = {}
+        for i in np.where(buy_mask)[0]:
+            if i < 30:
+                continue
+            c_val = float(close[i])
+            pl_val = float(pivot_low[i])
+            a_val = float(atr_20[i])
+            sl = round(max(pl_val, c_val - (1.5 * a_val)), 2)
+            if sl < c_val:
+                dt = timestamps[i]
+                signals[dt] = TradeSignal(
+                    symbol=symbol,
+                    signal_type=SignalType.BUY,
+                    entry_price=round(c_val, 2),
+                    stop_loss=sl,
+                    target_price=0.0,
+                    timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
+                    reason=f"Championship VCP Breakout (Pivot ₹{pivot_high[i]:.2f}, ATR Squeeze={atr_ratio[i]:.2f})",
+                    metadata={"pivot_high": float(pivot_high[i]), "pivot_low": pl_val, "atr": a_val},
+                )
+
+        for i in np.where(sell_mask)[0]:
+            if i < 30:
+                continue
+            c_val = float(close[i])
+            ph_val = float(pivot_high[i])
+            a_val = float(atr_20[i])
+            sl = round(min(ph_val, c_val + (1.5 * a_val)), 2)
+            if sl > c_val:
+                dt = timestamps[i]
+                signals[dt] = TradeSignal(
+                    symbol=symbol,
+                    signal_type=SignalType.SELL,
+                    entry_price=round(c_val, 2),
+                    stop_loss=sl,
+                    target_price=0.0,
+                    timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
+                    reason=f"Stage 4 Distribution Breakdown below Pivot Support ₹{pivot_low[i]:.2f}",
+                    metadata={"pivot_high": ph_val, "pivot_low": float(pivot_low[i]), "atr": a_val},
+                )
+
+        return signals

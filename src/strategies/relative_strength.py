@@ -116,3 +116,65 @@ class RelativeStrengthMomentum(BaseStrategy):
             )
 
         return None
+
+    def generate_signals_vectorized(self, df: pd.DataFrame, symbol: str) -> Dict[Any, TradeSignal]:
+        fast_p = self.params["fast_ema"]
+        slow_p = self.params["slow_ema"]
+        trend_p = self.params["trend_ema"]
+
+        df_ind = self.calculate_indicators(df) if "momentum_score" not in df.columns else df
+        if len(df_ind) < 2:
+            return {}
+
+        close = df_ind["close"].values
+        prev_close = df_ind["close"].shift(1).values
+        fast_ema = df_ind[f"ema_{fast_p}"].values
+        prev_fast_ema = df_ind[f"ema_{fast_p}"].shift(1).values
+        slow_ema = df_ind[f"ema_{slow_p}"].values
+        prev_slow_ema = df_ind[f"ema_{slow_p}"].shift(1).values
+        trend_ema = df_ind[f"ema_{trend_p}"].values
+        mom_score = df_ind["momentum_score"].values
+        rsi = df_ind["rsi"].values
+        atr = df_ind["atr"].values
+        timestamps = df_ind.index
+
+        is_uptrend = (close > trend_ema) & (fast_ema > slow_ema) & (mom_score > 8.0) & (rsi >= self.params["rsi_min"])
+        is_breakout = (prev_close <= prev_fast_ema) & (close > fast_ema)
+        buy_mask = is_uptrend & is_breakout & (atr > 0)
+
+        is_trend_exit = (close < slow_ema) & (prev_close >= prev_slow_ema)
+
+        signals = {}
+        for i in np.where(buy_mask)[0]:
+            if i < 30:
+                continue
+            c_val = float(close[i])
+            a_val = float(atr[i])
+            sl = round(c_val - (self.params["atr_multiplier"] * a_val), 2)
+            dt = timestamps[i]
+            signals[dt] = TradeSignal(
+                symbol=symbol,
+                signal_type=SignalType.BUY,
+                entry_price=round(c_val, 2),
+                stop_loss=sl,
+                target_price=0.0,
+                timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
+                reason=f"High-Alpha RS Momentum (+{mom_score[i]:.1f}% 3M, RSI={rsi[i]:.1f})",
+            )
+
+        for i in np.where(is_trend_exit)[0]:
+            if i < 30:
+                continue
+            c_val = float(close[i])
+            dt = timestamps[i]
+            signals[dt] = TradeSignal(
+                symbol=symbol,
+                signal_type=SignalType.SELL,
+                entry_price=round(c_val, 2),
+                stop_loss=0.0,
+                target_price=0.0,
+                timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
+                reason="Trend Breakdown below 50 EMA",
+            )
+
+        return signals

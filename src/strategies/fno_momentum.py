@@ -119,3 +119,67 @@ class FnODirectionalMomentum(BaseStrategy):
             )
 
         return None
+
+    def generate_signals_vectorized(self, df: pd.DataFrame, symbol: str) -> Dict[Any, TradeSignal]:
+        fast_p = self.params["fast_ema"]
+        slow_p = self.params["slow_ema"]
+        trend_p = self.params["trend_ema"]
+
+        df_ind = self.calculate_indicators(df) if f"ema_{fast_p}" not in df.columns else df
+        if len(df_ind) < 2:
+            return {}
+
+        close = df_ind["close"].values
+        prev_close = df_ind["close"].shift(1).values
+        fast_ema = df_ind[f"ema_{fast_p}"].values
+        prev_fast_ema = df_ind[f"ema_{fast_p}"].shift(1).values
+        slow_ema = df_ind[f"ema_{slow_p}"].values
+        trend_ema = df_ind[f"ema_{trend_p}"].values
+        rsi = df_ind["rsi"].values
+        atr = df_ind["atr"].values
+        timestamps = df_ind.index
+
+        is_bull_cross = (prev_close <= prev_fast_ema) & (close > fast_ema)
+        is_bull_trend = (fast_ema > slow_ema) & (close > trend_ema) & (rsi >= self.params["rsi_buy"])
+        buy_mask = is_bull_trend & is_bull_cross & (atr > 0)
+
+        is_bear_cross = (prev_close >= prev_fast_ema) & (close < fast_ema)
+        is_bear_trend = (fast_ema < slow_ema) & (close < trend_ema) & (rsi <= self.params["rsi_sell"])
+        sell_mask = is_bear_trend & is_bear_cross & (atr > 0)
+
+        signals = {}
+        for i in np.where(buy_mask)[0]:
+            if i < 30:
+                continue
+            c_val = float(close[i])
+            a_val = float(atr[i])
+            sl = round(c_val - (self.params["atr_multiplier"] * a_val), 2)
+            dt = timestamps[i]
+            signals[dt] = TradeSignal(
+                symbol=symbol,
+                signal_type=SignalType.BUY,
+                entry_price=round(c_val, 2),
+                stop_loss=sl,
+                target_price=0.0,
+                timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
+                reason=f"FnO Long Momentum (EMA {fast_p}/{slow_p}, RSI={rsi[i]:.1f})",
+            )
+
+        for i in np.where(sell_mask)[0]:
+            if i < 30:
+                continue
+            c_val = float(close[i])
+            a_val = float(atr[i])
+            sl = round(c_val + (self.params["atr_multiplier"] * a_val), 2)
+            dt = timestamps[i]
+            signals[dt] = TradeSignal(
+                symbol=symbol,
+                signal_type=SignalType.SELL,
+                entry_price=round(c_val, 2),
+                stop_loss=sl,
+                target_price=0.0,
+                timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
+                reason=f"FnO Short / Bearish Exit (EMA breakdown, RSI={rsi[i]:.1f})",
+            )
+
+        return signals
