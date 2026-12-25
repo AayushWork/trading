@@ -475,7 +475,7 @@ elif selected_tab == "⚡ Zerodha Live Execution & Bot Control":
     st.markdown("### 📜 Real-Time Bot Activity Log")
     if agent.activity_logs:
         log_df = pd.DataFrame(agent.activity_logs[::-1])  # Show newest first
-        st.dataframe(log_df, use_container_width=True)
+        st.dataframe(log_df)
     else:
         st.caption("No activity logged yet today.")
 
