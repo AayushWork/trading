@@ -180,6 +180,52 @@ class OrderManager:
             self.notifier.send_message(f"❌ <b>[ORDER FAILED]</b> {symbol}: {e}", level="ERROR")
             return None
 
+    def modify_live_gtt_stop_loss(
+        self,
+        symbol: str,
+        new_stop_loss: float,
+        last_price: float,
+        quantity: int,
+    ) -> bool:
+        """Modifies existing cloud GTT stop-loss trigger price on Zerodha servers."""
+        if not self.kite or self.mode != "live":
+            return False
+
+        try:
+            gtts = self.kite.get_gtts()
+            target_gtt = None
+            for g in gtts:
+                condition = g.get("condition", {})
+                if condition.get("tradingsymbol") == symbol and g.get("status") == "active":
+                    target_gtt = g
+                    break
+
+            if target_gtt:
+                trigger_id = target_gtt.get("id")
+                product_type = self.kite.PRODUCT_CNC if self.product.upper() == "CNC" else self.kite.PRODUCT_MIS
+                self.kite.modify_gtt(
+                    trigger_id=trigger_id,
+                    type=self.kite.GTT_TYPE_SINGLE,
+                    tradingsymbol=symbol,
+                    exchange=self.exchange,
+                    trigger_values=[round(new_stop_loss, 2)],
+                    last_price=last_price,
+                    orders=[
+                        {
+                            "transaction_type": self.kite.TRANSACTION_TYPE_SELL,
+                            "quantity": quantity,
+                            "order_type": self.kite.ORDER_TYPE_LIMIT,
+                            "product": product_type,
+                            "price": round(new_stop_loss * 0.995, 2),
+                        }
+                    ],
+                )
+                logger.info(f"Updated Zerodha cloud GTT Stop-Loss for {symbol} to ₹{new_stop_loss:.2f}")
+                return True
+        except Exception as e:
+            logger.warning(f"Could not update cloud GTT for {symbol}: {e}")
+        return False
+
     def get_open_positions(self) -> Dict[str, Any]:
         if self.mode == "live" and self.kite:
             try:

@@ -162,22 +162,47 @@ class AutonomousTradingAgent:
             return []
 
         updated = []
-        for sym, pos in list(self.paper_broker.positions.items()):
-            df = self.data_mgr.get_historical_data(sym, datetime.now() - pd.Timedelta(days=5), datetime.now())
-            if not df.empty:
-                latest_close = float(df["close"].iloc[-1])
-                self.paper_broker.update_market_price(sym, latest_close)
-                updated.append(
-                    {
-                        "symbol": sym,
-                        "quantity": pos.quantity,
-                        "entry_price": pos.entry_price,
-                        "current_price": latest_close,
-                        "stop_loss": pos.stop_loss,
-                        "pnl": round(pos.unrealized_pnl, 2),
-                        "return_pct": round(pos.return_pct, 2),
-                    }
-                )
+        if self.mode == "live" and self.kite_client:
+            try:
+                live_positions = self.kite_client.positions().get("net", [])
+                for lp in live_positions:
+                    qty = int(lp.get("quantity", 0))
+                    if qty > 0:
+                        sym = lp.get("tradingsymbol")
+                        ltp = float(lp.get("last_price", lp.get("buy_price", 0.0)))
+                        buy_price = float(lp.get("buy_price", ltp))
+                        # Trailing stop rule: ratchet to 8% below LTP once stock gains > 10%
+                        if ltp > buy_price * 1.10:
+                            new_sl = round(ltp * 0.92, 2)
+                            self.order_mgr.modify_live_gtt_stop_loss(sym, new_sl, ltp, qty)
+                        updated.append(
+                            {
+                                "symbol": sym,
+                                "quantity": qty,
+                                "entry_price": buy_price,
+                                "current_price": ltp,
+                                "pnl": float(lp.get("pnl", 0.0)),
+                            }
+                        )
+            except Exception as e:
+                self.log_activity(f"Error updating live positions: {e}", level="WARNING")
+        else:
+            for sym, pos in list(self.paper_broker.positions.items()):
+                df = self.data_mgr.get_historical_candles(sym, instrument_token=0, from_date=datetime.now() - pd.Timedelta(days=10), to_date=datetime.now())
+                if not df.empty:
+                    latest_close = float(df["close"].iloc[-1])
+                    self.paper_broker.update_market_price(sym, latest_close)
+                    updated.append(
+                        {
+                            "symbol": sym,
+                            "quantity": pos.quantity,
+                            "entry_price": pos.entry_price,
+                            "current_price": latest_close,
+                            "stop_loss": pos.stop_loss,
+                            "pnl": round(pos.unrealized_pnl, 2),
+                            "return_pct": round(pos.return_pct, 2),
+                        }
+                    )
         return updated
 
     def emergency_square_off_all(self) -> int:
