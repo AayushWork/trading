@@ -147,11 +147,34 @@ class OrderManager:
                 product=product_type,
             )
 
+            # Automatically place GTT Stop-Loss trigger on Zerodha Cloud
+            if stop_loss > 0 and transaction_type == "BUY" and quantity and quantity > 0:
+                try:
+                    self.kite.place_gtt(
+                        trigger_type=self.kite.GTT_TYPE_SINGLE,
+                        tradingsymbol=tradingsymbol,
+                        exchange=self.exchange,
+                        trigger_values=[round(stop_loss, 2)],
+                        last_price=price,
+                        orders=[
+                            {
+                                "transaction_type": self.kite.TRANSACTION_TYPE_SELL,
+                                "quantity": quantity,
+                                "order_type": self.kite.ORDER_TYPE_LIMIT,
+                                "product": product_type,
+                                "price": round(stop_loss * 0.995, 2),  # 0.5% limit buffer for guaranteed fill
+                            }
+                        ],
+                    )
+                    logger.info(f"Zerodha GTT Stop-Loss order set on cloud for {symbol} at ₹{stop_loss:.2f}")
+                except Exception as gtt_e:
+                    logger.warning(f"Failed to attach cloud GTT for {symbol}: {gtt_e}")
+
             self.notifier.send_message(
                 f"🚀 <b>[LIVE ORDER PLACED]</b> {symbol} {transaction_type}\n"
-                f"Qty: {quantity} | Order ID: {order_id}"
+                f"Qty: {quantity} | Order ID: {order_id} | SL: ₹{stop_loss:.2f}"
             )
-            return {"status": "SUBMITTED", "order_id": order_id}
+            return {"status": "SUBMITTED", "order_id": order_id, "quantity": quantity, "price": price}
         except Exception as e:
             logger.error(f"Live order failed: {e}")
             self.notifier.send_message(f"❌ <b>[ORDER FAILED]</b> {symbol}: {e}", level="ERROR")
