@@ -1,8 +1,11 @@
 import json
 import os
+import threading
 from datetime import datetime, date
 from pathlib import Path
-from typing import Optional, Any
+from typing import Optional, Any, Callable
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
 
 try:
     from kiteconnect import KiteConnect
@@ -107,3 +110,64 @@ class KiteAuthManager:
             os.chmod(self.cache_file, 0o600)  # Restrict permissions
         except Exception as e:
             logger.warning(f"Could not cache access token: {e}")
+
+    def is_authenticated(self) -> bool:
+        """Returns True if a valid access token exists for today."""
+        return self._load_cached_token() is not None
+
+    def start_callback_listener(self, port: int = 5000, on_success: Optional[Callable[[str], None]] = None) -> threading.Thread:
+        """Starts a background HTTP server on 127.0.0.1:5000 to automatically capture request_token on redirect."""
+        auth_mgr = self
+
+        class CallbackHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parsed = urlparse(self.path)
+                if parsed.path == "/callback":
+                    params = parse_qs(parsed.query)
+                    req_token = params.get("request_token", [None])[0]
+                    if req_token:
+                        try:
+                            token = auth_mgr.generate_session_from_request_token(req_token)
+                            if on_success:
+                                on_success(token)
+                            self.send_response(200)
+                            self.send_header("Content-type", "text/html")
+                            self.end_headers()
+                            html = """
+                            <html><body style="font-family:sans-serif; text-align:center; padding:50px; background:#0E1117; color:#00D084;">
+                            <h2>✅ Zerodha Kite Authentication Successful!</h2>
+                            <p style="color:#FAFAFA;">Access token cached for today. You can close this tab and return to Bob / Dashboard.</p>
+                            </body></html>
+                            """
+                            self.wfile.write(html.encode("utf-8"))
+                        except Exception as ex:
+                            self.send_response(500)
+                            self.send_header("Content-type", "text/html")
+                            self.end_headers()
+                            self.wfile.write(f"<h2>❌ Error generating session: {ex}</h2>".encode("utf-8"))
+                    else:
+                        self.send_response(400)
+                        self.send_header("Content-type", "text/html")
+                        self.end_headers()
+                        self.wfile.write(b"<h2>❌ Missing request_token in callback URL</h2>")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                return  # Silence server logs
+
+        def run_server():
+            try:
+                server = HTTPServer(("127.0.0.1", port), CallbackHandler)
+                server.timeout = 1.0
+                while not auth_mgr.is_authenticated():
+                    server.handle_request()
+                server.server_close()
+            except Exception as e:
+                logger.debug(f"Callback server stopped: {e}")
+
+        thread = threading.Thread(target=run_server, daemon=True)
+        thread.start()
+        logger.info(f"Kite callback listener started on http://127.0.0.1:{port}/callback")
+        return thread

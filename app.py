@@ -20,6 +20,7 @@ from src.screener.screener import (
     NIFTY_50_BLUECHIPS,
     LIQUID_ETFS,
 )
+from src.execution.runner import AutonomousTradingAgent
 
 FULL_UNIVERSE = ["^NSEI", "^NSEBANK"] + DEFAULT_UNIVERSE
 
@@ -43,7 +44,14 @@ st.sidebar.header("⚙️ Strategy & Asset Universe")
 
 selected_tab = st.sidebar.radio(
     "Navigation",
-    ["📊 Multi-Period Performance Matrix", "🔍 Interactive Custom Backtest", "📡 Live Stock Screener", "📘 Championship Playbooks Guide"],
+    [
+        "⚡ Zerodha Live Execution & Bot Control",
+        "📊 Multi-Period Performance Matrix",
+        "🔍 Interactive Custom Backtest",
+        "📡 Live Stock Screener",
+        "📘 Championship Playbooks Guide",
+    ],
+    index=0,
 )
 
 st.sidebar.markdown("---")
@@ -324,6 +332,147 @@ elif selected_tab == "📡 Live Stock Screener":
             )
         else:
             st.info("No data returned for screener.")
+
+
+# ------------------------------------------------------------------------------
+# TAB 4: Championship Playbooks Guide
+# ------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+# TAB: Zerodha Live Execution & Agent Control
+# ------------------------------------------------------------------------------
+elif selected_tab == "⚡ Zerodha Live Execution & Bot Control":
+    st.subheader("⚡ Autonomous Zerodha Trading Bot & Execution Control")
+    st.markdown(
+        "Manage morning Kite Connect authentication (password entered securely in official Zerodha portal), execute automated risk-sized entries, and monitor real-time trailing stops."
+    )
+
+    if "agent" not in st.session_state:
+        st.session_state.agent = AutonomousTradingAgent(
+            initial_capital=initial_capital,
+            max_positions=max_positions,
+            strategy=strategy,
+        )
+
+    agent: AutonomousTradingAgent = st.session_state.agent
+    agent.initial_capital = initial_capital
+    agent.max_positions = max_positions
+    agent.strategy = strategy
+
+    # Section 1: Morning Authentication
+    st.markdown("### 🔐 Step 1: Morning Session Authentication")
+    auth_status = agent.initialize_auth()
+
+    col_auth1, col_auth2 = st.columns([2, 1])
+
+    with col_auth1:
+        if auth_status.get("authenticated"):
+            st.success("✅ **Kite Connect Authenticated for Today!** Session access token is active and valid.")
+        else:
+            login_url = auth_status.get("login_url", "#")
+            st.warning("⚠️ **New Daily Session Required**: Click below to login via official Zerodha portal.")
+            
+            # Start background callback listener
+            agent.auth_mgr.start_callback_listener(port=5000)
+            
+            st.markdown(
+                f"""
+                <a href="{login_url}" target="_blank">
+                    <button style="background-color:#FF5722; color:white; padding:10px 24px; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">
+                        🔗 1-Click Login to Zerodha Kite (Official Portal)
+                    </button>
+                </a>
+                <p style="font-size:0.85em; color:#888; margin-top:8px;">
+                    Enter your Zerodha password & OTP directly on Zerodha.com. Our local receiver will automatically catch the token!
+                </p>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    with col_auth2:
+        if not auth_status.get("authenticated"):
+            req_token_input = st.text_input("Or Paste Request Token manually:", placeholder="e.g. 8k3j4n2...")
+            if st.button("Submit Token"):
+                if req_token_input:
+                    res = agent.authenticate_with_request_token(req_token_input.strip())
+                    if res.get("success"):
+                        st.success("✅ Authenticated!")
+                        st.rerun()
+                    else:
+                        st.error(f"❌ Failed: {res.get('error')}")
+
+    st.markdown("---")
+
+    # Section 2: Account Margins & Mode Controls
+    st.markdown("### 📊 Step 2: Live Account & Execution Mode")
+    account = agent.get_account_overview()
+
+    acc1, acc2, acc3, acc4 = st.columns(4)
+    acc1.metric("Trading Mode", agent.mode.upper())
+    acc2.metric("Available Capital", f"₹{account['available_cash']:,.2f}")
+    acc3.metric("Portfolio Value", f"₹{account['portfolio_value']:,.2f}")
+    acc4.metric("Strategy", strategy.name)
+
+    mode_choice = st.radio("Choose Execution Target:", ["Paper Simulation (Zero-Risk Dry Run)", "Live Kite Connect (Real NSE Orders)"], horizontal=True)
+    agent.mode = "live" if "Live" in mode_choice else "paper"
+    agent.order_mgr.mode = agent.mode
+
+    st.markdown("---")
+
+    # Section 3: Autonomous Actions & Bot Watchdog
+    st.markdown("### 🚀 Step 3: Bot Controls & Execution")
+
+    act_col1, act_col2, act_col3 = st.columns(3)
+    with act_col1:
+        if st.button("▶ Run Watchlist Scan & Execute Entries", type="primary"):
+            with st.spinner("Screening Nifty 500 universe for breakout signals & checking risk limits..."):
+                trades = agent.scan_and_execute(active_default_symbols)
+                if trades:
+                    st.success(f"✅ Executed {len(trades)} trade(s)!")
+                else:
+                    st.info("No actionable breakout triggers met risk-reward rules at this time.")
+
+    with act_col2:
+        if st.button("🔄 Update Open Positions & Trailing Stops"):
+            with st.spinner("Checking LTP and adjusting trailing stop-losses..."):
+                updated = agent.update_positions_and_stops()
+                if updated:
+                    st.success(f"Updated {len(updated)} position(s).")
+                else:
+                    st.info("No active open positions to update.")
+
+    with act_col3:
+        if st.button("🚨 Emergency Square-Off (Exit All)"):
+            with st.spinner("Sending market exit orders for all open positions..."):
+                closed = agent.emergency_square_off_all()
+                st.warning(f"🚨 Square-Off Complete: Closed {closed} positions.")
+
+    # Section 4: Active Open Positions Table
+    st.markdown("### 💼 Active Open Positions")
+    open_positions = agent.paper_broker.positions if agent.mode == "paper" else {}
+    if open_positions:
+        pos_data = [
+            {
+                "Symbol": p.symbol,
+                "Quantity": p.quantity,
+                "Entry Price": f"₹{p.entry_price:,.2f}",
+                "Current Price": f"₹{p.current_price:,.2f}",
+                "Trailing SL": f"₹{p.stop_loss:,.2f}",
+                "Unrealized P&L (₹)": f"₹{p.unrealized_pnl:+,.2f}",
+                "Return (%)": f"{p.return_pct:+.2f}%",
+            }
+            for p in open_positions.values()
+        ]
+        st.dataframe(pd.DataFrame(pos_data))
+    else:
+        st.info("No active positions currently open. Capital is 100% in cash.")
+
+    # Section 5: Real-Time Execution Log
+    st.markdown("### 📜 Real-Time Bot Activity Log")
+    if agent.activity_logs:
+        log_df = pd.DataFrame(agent.activity_logs[::-1])  # Show newest first
+        st.dataframe(log_df, use_container_width=True)
+    else:
+        st.caption("No activity logged yet today.")
 
 
 # ------------------------------------------------------------------------------
