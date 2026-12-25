@@ -27,5 +27,10 @@ def test_backtester_runs_and_produces_metrics():
     assert "initial_capital" in report
     assert report["initial_capital"] == 100000.0
     assert "total_return_pct" in report
+    assert "total_net_return_pct" in report
+    assert "total_charges_paid" in report
+    assert "tax_paid" in report
+    assert "gross_cagr_pct" in report
+    assert "cagr_pct" in report
     assert "win_rate_pct" in report
     assert "final_portfolio_value" in report

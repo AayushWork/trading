@@ -6,13 +6,14 @@ from datetime import datetime
 from src.strategies.base import BaseStrategy, SignalType
 from src.risk.risk_manager import RiskManager
 from src.execution.paper_broker import PaperBroker
+from src.execution.charges_calculator import IndianMarketChargesCalculator
 from src.utils.logger import get_logger
 
 logger = get_logger("backtest")
 
 
 class Backtester:
-    """High-Performance Historical event-driven backtesting engine with Long/Short and FnO Futures leverage support."""
+    """High-Performance Historical event-driven backtesting engine with Brokerage, Statutory Charges & Tax Deductions."""
 
     def __init__(
         self,
@@ -20,19 +21,24 @@ class Backtester:
         risk_manager: RiskManager,
         initial_capital: float = 100000.0,
         slippage_pct: float = 0.05,
+        equity_stcg_rate: float = 0.20,  # 20% STCG
+        fno_tax_rate: float = 0.30,       # 30% Business / FnO Tax
     ):
         self.strategy = strategy
         self.risk_manager = risk_manager
         self.initial_capital = initial_capital
         self.slippage_pct = slippage_pct
+        self.equity_stcg_rate = equity_stcg_rate
+        self.fno_tax_rate = fno_tax_rate
         self.broker = PaperBroker(initial_capital=initial_capital, slippage_pct=slippage_pct)
         self.equity_curve: List[Dict[str, Any]] = []
+        self.total_charges_paid = 0.0
 
     def run(self, data_feed: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
         """Runs fast event-driven backtest with precomputed indicator caching."""
         self.equity_curve = []
+        self.total_charges_paid = 0.0
         
-        # Precompute indicators once for all instruments
         precomputed = {}
         for s, df in data_feed.items():
             if len(df) >= 30:
@@ -58,7 +64,7 @@ class Backtester:
                     close_price = float(precomputed[symbol].loc[current_time, "close"])
                     self.broker.update_market_price(symbol, close_price, timestamp=current_time)
 
-            # 3. Evaluate strategy signals using precomputed indicators
+            # 3. Evaluate strategy signals
             for symbol, df_ind in precomputed.items():
                 if current_time not in df_ind.index:
                     continue
@@ -70,7 +76,6 @@ class Backtester:
                 if idx_loc < 30:
                     continue
 
-                # Pass just the last 2 rows (latest and prev) since indicators are already precalculated
                 historical_slice = df_ind.iloc[idx_loc - 1 : idx_loc + 1]
                 signal = self.strategy.generate_signal(historical_slice, symbol)
                 if not signal:
@@ -81,6 +86,12 @@ class Backtester:
                 # Handle BUY / LONG Signal
                 if signal.signal_type == SignalType.BUY:
                     if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
+                        pos = self.broker.positions[symbol]
+                        buy_val = pos.quantity * current_price
+                        sell_val = pos.quantity * pos.entry_price
+                        chg = IndianMarketChargesCalculator.calculate_trade_charges(buy_val, sell_val, is_fno=is_fno)
+                        self.total_charges_paid += chg.total_charges
+                        self.broker.cash -= chg.total_charges
                         self.broker.place_sell_order(symbol, price=current_price, reason="Reverse to Long", timestamp=current_time)
 
                     if symbol not in self.broker.positions:
@@ -106,6 +117,12 @@ class Backtester:
                 # Handle SELL / SHORT Signal
                 elif signal.signal_type == SignalType.SELL:
                     if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
+                        pos = self.broker.positions[symbol]
+                        buy_val = pos.quantity * pos.entry_price
+                        sell_val = pos.quantity * current_price
+                        chg = IndianMarketChargesCalculator.calculate_trade_charges(buy_val, sell_val, is_fno=is_fno)
+                        self.total_charges_paid += chg.total_charges
+                        self.broker.cash -= chg.total_charges
                         self.broker.place_sell_order(symbol, price=current_price, reason=signal.reason, timestamp=current_time)
 
                     if is_fno and symbol not in self.broker.positions:
@@ -128,7 +145,7 @@ class Backtester:
                                 timestamp=current_time,
                             )
 
-            # Record daily equity
+            # Record daily equity point
             self.equity_curve.append(
                 {
                     "date": current_time,
@@ -138,10 +155,10 @@ class Backtester:
                 }
             )
 
-        return self._generate_report(all_timestamps)
+        return self._generate_report(all_timestamps, is_fno=is_fno)
 
-    def _generate_report(self, all_timestamps: List[datetime]) -> Dict[str, Any]:
-        """Calculates performance analytics from the trade log."""
+    def _generate_report(self, all_timestamps: List[datetime], is_fno: bool = False) -> Dict[str, Any]:
+        """Calculates performance analytics net of charges and capital gains tax."""
         trades = [o for o in self.broker.order_history if o.transaction_type in ("SELL", "COVER")]
         total_trades = len(trades)
         winning_trades = [t for t in trades if t.pnl > 0]
@@ -153,14 +170,27 @@ class Backtester:
 
         gross_profit = sum(t.pnl for t in winning_trades)
         gross_loss = abs(sum(t.pnl for t in losing_trades))
-        net_profit = self.broker.total_realized_pnl + self.broker.unrealized_pnl
         profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (gross_profit if gross_profit > 0 else 1.0)
 
+        # Portfolio values
         final_portfolio_value = self.broker.portfolio_value
-        total_return_pct = ((final_portfolio_value - self.initial_capital) / self.initial_capital) * 100.0
+        net_profit_before_tax = final_portfolio_value - self.initial_capital
+
+        # Calculate Capital Gains Tax
+        tax_paid = IndianMarketChargesCalculator.calculate_tax(
+            net_profit_before_tax=net_profit_before_tax,
+            is_fno=is_fno,
+            equity_stcg_rate=self.equity_stcg_rate,
+            fno_income_tax_rate=self.fno_tax_rate,
+        )
+
+        net_portfolio_value_after_tax = final_portfolio_value - tax_paid
+        net_profit_after_tax = net_portfolio_value_after_tax - self.initial_capital
+        total_net_return_pct = (net_profit_after_tax / self.initial_capital) * 100.0
 
         eq_df = pd.DataFrame(self.equity_curve)
-        cagr_pct = 0.0
+        gross_cagr_pct = 0.0
+        net_cagr_pct = 0.0
         max_drawdown_pct = 0.0
         sharpe_ratio = 0.0
 
@@ -171,7 +201,10 @@ class Backtester:
             years = max((end_dt - start_dt).days / 365.25, 0.1)
 
             if final_portfolio_value > 0:
-                cagr_pct = (((final_portfolio_value / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
+                gross_cagr_pct = (((final_portfolio_value / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
+
+            if net_portfolio_value_after_tax > 0:
+                net_cagr_pct = (((net_portfolio_value_after_tax / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
 
             rolling_max = eq_df["portfolio_value"].cummax()
             drawdowns = (eq_df["portfolio_value"] - rolling_max) / rolling_max * 100.0
@@ -186,9 +219,14 @@ class Backtester:
         return {
             "initial_capital": self.initial_capital,
             "final_portfolio_value": round(final_portfolio_value, 2),
-            "net_profit": round(net_profit, 2),
-            "total_return_pct": round(total_return_pct, 2),
-            "cagr_pct": round(cagr_pct, 2),
+            "total_charges_paid": round(self.total_charges_paid, 2),
+            "tax_paid": round(tax_paid, 2),
+            "net_final_value_after_tax": round(net_portfolio_value_after_tax, 2),
+            "net_profit_after_tax": round(net_profit_after_tax, 2),
+            "total_return_pct": round(((final_portfolio_value - self.initial_capital) / self.initial_capital) * 100.0, 2),
+            "total_net_return_pct": round(total_net_return_pct, 2),
+            "gross_cagr_pct": round(gross_cagr_pct, 2),
+            "cagr_pct": round(net_cagr_pct, 2),  # Default CAGR reported as NET after tax & charges
             "max_drawdown_pct": round(max_drawdown_pct, 2),
             "sharpe_ratio": round(sharpe_ratio, 2),
             "total_trades": total_trades,

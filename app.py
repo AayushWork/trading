@@ -25,15 +25,15 @@ FULL_UNIVERSE = ["^NSEI", "^NSEBANK"] + DEFAULT_UNIVERSE
 
 # Page layout configuration
 st.set_page_config(
-    page_title="Algo Trading System & Multi-Decade Research Lab",
+    page_title="Algo Trading System & Tax-Adjusted Research Lab",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-st.title("📈 Zerodha Algo Trading System & Multi-Decade Research Lab")
+st.title("📈 Zerodha Algo Trading System & Tax-Adjusted Research Lab")
 st.markdown(
-    "Backtest Championship Strategies across **5Y, 10Y, 15Y, 20Y, and 25Y windows** on Nifty 500 Multibaggers, Sectoral ETFs, and Bluechips."
+    "Backtest high-alpha strategies with **real Indian statutory charges (STT, GST, Stamp Duty, DP charges) and capital gains tax (20% STCG / 30% FnO)** deducted."
 )
 
 # ------------------------------------------------------------------------------
@@ -82,7 +82,7 @@ else:
     active_default_symbols = NIFTY_50_BLUECHIPS
 
 st.sidebar.markdown("---")
-st.sidebar.subheader("💰 Capital & Sizing Settings")
+st.sidebar.subheader("💰 Capital, Sizing & Tax Settings")
 initial_capital = st.sidebar.number_input(
     "Initial Capital (₹)",
     min_value=10000.0,
@@ -93,6 +93,11 @@ initial_capital = st.sidebar.number_input(
 max_positions = st.sidebar.slider(
     "Max Open Positions (Capital Split)", min_value=1, max_value=6, value=3, step=1
 )
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("🏛️ Tax & Charges Settings")
+stcg_tax_rate = st.sidebar.number_input("Equity STCG Tax Rate (%)", min_value=0.0, max_value=40.0, value=20.0, step=1.0) / 100.0
+fno_tax_rate = st.sidebar.number_input("FnO Income Tax Rate (%)", min_value=0.0, max_value=40.0, value=30.0, step=1.0) / 100.0
 
 # Initialize Strategy
 if "Minervini" in selected_strat_name:
@@ -118,13 +123,13 @@ risk_mgr = RiskManager(risk_cfg, "full_capital")
 # TAB 1: Multi-Period Performance Matrix (5Y, 10Y, 15Y, 20Y, 25Y)
 # ------------------------------------------------------------------------------
 if selected_tab == "📊 Multi-Period Performance Matrix":
-    st.subheader(f"📊 Quantitative Multi-Period Horizon Study: {strategy.name}")
+    st.subheader(f"📊 Quantitative Multi-Period Study (Net of Taxes & Charges): {strategy.name}")
     st.markdown(
-        f"Evaluates how ₹{initial_capital:,.0f} starting capital compounds across **5, 10, 15, 20, and 25-year horizons** on the selected basket."
+        f"Evaluates how ₹{initial_capital:,.0f} starting capital compounds across **5, 10, 15, 20, and 25-year horizons** with **Brokerage, STT, Exchange charges, GST, Stamp duty, DP charges, and {stcg_tax_rate*100:.0f}% STCG / {fno_tax_rate*100:.0f}% FnO Tax** deducted."
     )
 
     if st.button("🚀 Run Multi-Period Horizon Study", type="primary"):
-        with st.spinner("Downloading multi-decade historical data & running multi-horizon simulations..."):
+        with st.spinner("Downloading multi-decade data & calculating net tax-adjusted returns..."):
             periods = [
                 ("Last 5 Years (2021-2026)", 2021),
                 ("Last 10 Years (2016-2026)", 2016),
@@ -150,26 +155,30 @@ if selected_tab == "📊 Multi-Period Performance Matrix":
                         strategy=strategy,
                         risk_manager=period_risk_mgr,
                         initial_capital=initial_capital,
+                        equity_stcg_rate=stcg_tax_rate,
+                        fno_tax_rate=fno_tax_rate,
                     )
                     res = backtester.run(period_feed)
                     if res:
                         matrix_results.append(
                             {
                                 "Time Horizon": label,
-                                "Starting Capital": f"₹{initial_capital:,.0f}",
-                                "Final Portfolio Value": f"₹{res['final_portfolio_value']:,.2f}",
-                                "Total Return (%)": f"{res['total_return_pct']:+,.1f}%",
-                                "Annualized CAGR (%)": f"{res['cagr_pct']:.2f}%",
-                                "Max Drawdown (%)": f"{res['max_drawdown_pct']:.2f}%",
-                                "Win Rate (%)": f"{res['win_rate_pct']:.1f}%",
-                                "Total Trades": res["total_trades"],
+                                "Start Capital": f"₹{initial_capital:,.0f}",
+                                "Gross Value": f"₹{res['final_portfolio_value']:,.2f}",
+                                "Charges Paid": f"₹{res['total_charges_paid']:,.2f}",
+                                "Tax Paid": f"₹{res['tax_paid']:,.2f}",
+                                "Net Value (Post-Tax)": f"₹{res['net_final_value_after_tax']:,.2f}",
+                                "Gross CAGR": f"{res['gross_cagr_pct']:.2f}%",
+                                "Net CAGR (Post-Tax)": f"{res['cagr_pct']:.2f}%",
+                                "Max Drawdown": f"{res['max_drawdown_pct']:.2f}%",
+                                "Trades": res["total_trades"],
                                 "Profit Factor": f"{res['profit_factor']:.2f}",
                             }
                         )
 
         if matrix_results:
-            st.success("✅ Multi-Horizon Analysis Complete!")
-            st.markdown("### 🏆 Performance Summary by Time Horizon")
+            st.success("✅ Multi-Horizon Analysis (Net of Charges & Taxes) Complete!")
+            st.markdown("### 🏆 Tax & Charges Adjusted Performance Summary")
             st.dataframe(pd.DataFrame(matrix_results))
 
 
@@ -212,19 +221,27 @@ elif selected_tab == "🔍 Interactive Custom Backtest":
                 strategy=strategy,
                 risk_manager=risk_mgr,
                 initial_capital=initial_capital,
+                equity_stcg_rate=stcg_tax_rate,
+                fno_tax_rate=fno_tax_rate,
             )
             results = backtester.run(data_feed)
 
         if results:
             st.success("✅ Backtest Simulation Completed!")
 
-            m1, m2, m3, m4, m5, m6 = st.columns(6)
-            m1.metric("Final Value", f"₹{results['final_portfolio_value']:,.2f}", f"{results['total_return_pct']:+.1f}%")
-            m2.metric("Annualized CAGR", f"{results['cagr_pct']:.2f}%")
+            # Row 1: Net of Tax & Charges
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Net Portfolio Value (Post-Tax)", f"₹{results['net_final_value_after_tax']:,.2f}", f"{results['total_net_return_pct']:+.1f}% Net")
+            c2.metric("Net Annualized CAGR", f"{results['cagr_pct']:.2f}%")
+            c3.metric("Total Tax Paid (STCG/FnO)", f"₹{results['tax_paid']:,.2f}")
+            c4.metric("Total Statutory Charges Paid", f"₹{results['total_charges_paid']:,.2f}")
+
+            # Row 2: Secondary Performance Metrics
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Gross Portfolio Value", f"₹{results['final_portfolio_value']:,.2f}")
+            m2.metric("Gross CAGR", f"{results['gross_cagr_pct']:.2f}%")
             m3.metric("Max Drawdown", f"{results['max_drawdown_pct']:.2f}%", delta_color="inverse")
-            m4.metric("Win Rate", f"{results['win_rate_pct']:.1f}%")
-            m5.metric("Profit Factor", f"{results['profit_factor']:.2f}")
-            m6.metric("Total Trades", f"{results['total_trades']}")
+            m4.metric("Profit Factor / Win Rate", f"{results['profit_factor']:.2f} ({results['win_rate_pct']:.1f}%)")
 
             eq_df = results.get("equity_df")
             if eq_df is not None and not eq_df.empty:
@@ -235,7 +252,7 @@ elif selected_tab == "🔍 Interactive Custom Backtest":
                         x=eq_df.index,
                         y=eq_df["portfolio_value"],
                         mode="lines",
-                        name="Portfolio Value (₹)",
+                        name="Gross Portfolio Value (₹)",
                         line=dict(color="#00D084", width=2.5),
                         fill="tozeroy",
                         fillcolor="rgba(0, 208, 132, 0.1)",
@@ -317,19 +334,12 @@ elif selected_tab == "📘 Championship Playbooks Guide":
 
     st.markdown(
         """
-        ### 1. Mark Minervini (SEPA & Volatility Contraction Pattern - VCP)
-        - **Stage 2 Uptrend:** Price > 50 EMA > 200 EMA.
-        - **VCP Compression:** Successive pullbacks become shallower ($20\% \\to 10\% \\to 4\%$), squeezing volatility.
-        - **Volume Dry-Up:** Volume drops significantly in the tight right side of the base (floating supply exhausted).
-        - **Asymmetric Risk:** Entry right at pivot breakout with stop-loss just 3%–5% below base.
-
-        ### 2. Kristjan Qullamaggie (High Tight Flags & Episodic Pivots)
-        - **Prior Momentum:** +30% to +100% gain over 1–3 months.
-        - **Orderly Flag:** Surfs rising 10/20 EMA with shrinking daily ranges ($\le 15\%$ depth).
-        - **Breakout Trigger:** Break of consolidation pivot high.
-        - **Short Selling:** Failed bounces into declining 20/50 EMA with volume expansion on breakdowns.
-
-        ### 3. Oliver Kell (2020 US Investing Champion: +941% return)
-        - Uses 10 EMA / 20 EMA / 50 EMA compression wedges and base count extensions to ride high-alpha trend waves.
+        ### 1. Indian Market Statutory Charges Deducted in Backtests
+        - **Securities Transaction Tax (STT):** 0.1% on delivery Buy & Sell / 0.02% on Futures Sell.
+        - **Exchange Turnover Charges (NSE):** 0.00297% Equity / 0.00173% Futures.
+        - **GST:** 18% on (Brokerage + Exchange Charges + SEBI Charges).
+        - **Stamp Duty:** 0.015% Delivery / 0.002% Futures.
+        - **CDSL Depository Participant (DP) Charges:** ₹15.34 per delivery sell day.
+        - **Capital Gains Tax:** 20% Short Term Capital Gains (STCG) on Equity / 30% on FnO profits.
         """
     )
