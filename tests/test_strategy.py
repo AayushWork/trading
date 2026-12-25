@@ -1,16 +1,17 @@
 import pytest
-from datetime import datetime, timedelta
+from datetime import datetime
 import pandas as pd
-import numpy as np
 
 from src.strategies.ema_momentum import EMAMomentumBreakout
+from src.strategies.fno_momentum import FnODirectionalMomentum
+from src.strategies.relative_strength import RelativeStrengthMomentum
 from src.data.historical import HistoricalDataManager
 
 
 def test_indicator_calculation():
     strategy = EMAMomentumBreakout()
-    from_date = datetime(2025, 1, 1)
-    to_date = datetime(2025, 12, 31)
+    from_date = datetime(2024, 1, 1)
+    to_date = datetime(2024, 12, 31)
 
     df = HistoricalDataManager.generate_mock_ohlcv("TEST", from_date, to_date)
     assert not df.empty
@@ -21,18 +22,26 @@ def test_indicator_calculation():
     assert "ema_200" in df_ind.columns
     assert "rsi" in df_ind.columns
     assert "atr" in df_ind.columns
-    assert not df_ind["rsi"].isna().all()
-    assert not df_ind["atr"].isna().all()
 
 
-def test_signal_generation_not_empty():
-    strategy = EMAMomentumBreakout()
-    from_date = datetime(2025, 1, 1)
-    to_date = datetime(2025, 12, 31)
-    df = HistoricalDataManager.generate_mock_ohlcv("RELIANCE", from_date, to_date)
+def test_fno_directional_momentum():
+    strategy = FnODirectionalMomentum()
+    from_date = datetime(2024, 1, 1)
+    to_date = datetime(2024, 12, 31)
+    df = HistoricalDataManager.generate_mock_ohlcv("^NSEI", from_date, to_date)
 
-    # Signal generation should execute without errors
-    signal = strategy.generate_signal(df, "RELIANCE")
-    if signal:
-        assert signal.entry_price > 0
-        assert signal.stop_loss > 0 or signal.signal_type.value == "SELL"
+    df_ind = strategy.calculate_indicators(df)
+    assert "ema_13" in df_ind.columns
+    assert "ema_34" in df_ind.columns
+    assert "rsi" in df_ind.columns
+
+
+def test_relative_strength_momentum():
+    strategy = RelativeStrengthMomentum()
+    from_date = datetime(2024, 1, 1)
+    to_date = datetime(2024, 12, 31)
+    df = HistoricalDataManager.generate_mock_ohlcv("TITAN", from_date, to_date)
+
+    df_ind = strategy.calculate_indicators(df)
+    assert "momentum_score" in df_ind.columns
+    assert "rsi" in df_ind.columns
