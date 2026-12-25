@@ -311,10 +311,12 @@ elif selected_tab == "📡 Live Stock Screener":
         "Scans market universe for **VCP Squeezes, Relative Strength Momentum, and Stage 2 Breakouts**."
     )
 
+    st.caption(f"Currently selected basket: **{universe_preset}** ({len(active_default_symbols)} symbols)")
+
     if st.button("🔄 Scan Universe Now", type="primary"):
         screener = StockScreener(data_manager=data_mgr, strategy=strategy)
-        with st.spinner("Analyzing price action & indicators across universe..."):
-            screener_df = screener.scan_universe(DEFAULT_UNIVERSE)
+        with st.spinner(f"Analyzing price action & indicators across {len(active_default_symbols)} stocks..."):
+            screener_df = screener.scan_universe(active_default_symbols)
 
         if not screener_df.empty:
             buy_triggers = screener_df[screener_df["Status"].str.contains("BUY")]

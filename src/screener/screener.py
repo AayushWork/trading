@@ -190,8 +190,8 @@ class StockScreener:
                         "20 EMA (₹)": round(ema_20, 2),
                         "50 EMA (₹)": round(ema_50, 2),
                         "200 EMA (₹)": round(ema_200, 2),
-                        "Stop Loss (₹)": sl if sl > 0 else "-",
-                        "Target (₹)": target if target > 0 else "-",
+                        "Stop Loss (₹)": f"₹{sl:.2f}" if sl > 0 else "-",
+                        "Target (₹)": f"₹{target:.2f}" if target > 0 else "-",
                         "Trend Score": score,
                         "Action Plan": action,
                     }
