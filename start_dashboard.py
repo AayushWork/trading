@@ -34,7 +34,7 @@ def main():
         "--server.port",
         str(port),
         "--server.headless",
-        "true",
+        "false",
     ]
 
     try:

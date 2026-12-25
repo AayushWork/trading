@@ -1,0 +1,8 @@
+[server]
+port = 8500
+headless = false
+enableCORS = false
+enableXsrfProtection = false
+
+[browser]
+gatherUsageStats = false

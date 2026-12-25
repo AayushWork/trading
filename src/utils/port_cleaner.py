@@ -10,7 +10,7 @@ from src.utils.logger import get_logger
 
 logger = get_logger("utils.port_cleaner")
 
-DEFAULT_PORTS = [8500, 8501, 8502, 8503, 8504, 8505, 8506, 8507, 8508, 8509, 8510, 8511, 8512, 8513, 8514, 8515, 5000]
+DEFAULT_PORTS = list(range(8500, 8526)) + [5000]
 
 
 def is_port_in_use(port: int) -> bool:
