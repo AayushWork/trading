@@ -149,11 +149,19 @@ if selected_tab == "📊 Multi-Period Performance Matrix":
                 ("Last 25+ Years (2000-2026)", 2000),
             ]
 
-            full_data_feed = {}
-            for sym in active_default_symbols:
-                df = data_mgr.get_multi_decade_data(sym, datetime(2000, 1, 1), datetime.now())
-                if not df.empty:
-                    full_data_feed[sym] = df
+            p_bar = st.progress(0, text="Fetching historical data for multi-period study...")
+
+            def _on_multi_progress(completed, total, sym):
+                pct = int((completed / total) * 100)
+                p_bar.progress(pct, text=f"Downloading historical data [{completed}/{total}]: {sym}")
+
+            full_data_feed = data_mgr.get_multi_decade_batch(
+                active_default_symbols,
+                datetime(2000, 1, 1),
+                datetime.now(),
+                progress_callback=_on_multi_progress,
+            )
+            p_bar.empty()
 
             matrix_results = []
             for label, s_year in periods:
@@ -222,11 +230,19 @@ elif selected_tab == "🔍 Interactive Custom Backtest":
 
     if run_btn and selected_symbols:
         with st.spinner(f"Simulating {strategy.name} across ({start_year} - {to_date.year})..."):
-            data_feed = {}
-            for sym in selected_symbols:
-                df = data_mgr.get_multi_decade_data(sym, from_date, to_date)
-                if not df.empty:
-                    data_feed[sym] = df
+            p_bar_custom = st.progress(0, text="Fetching historical data for backtest...")
+
+            def _on_custom_progress(completed, total, sym):
+                pct = int((completed / total) * 100)
+                p_bar_custom.progress(pct, text=f"Downloading historical data [{completed}/{total}]: {sym}")
+
+            data_feed = data_mgr.get_multi_decade_batch(
+                selected_symbols,
+                from_date,
+                to_date,
+                progress_callback=_on_custom_progress,
+            )
+            p_bar_custom.empty()
 
             backtester = Backtester(
                 strategy=strategy,

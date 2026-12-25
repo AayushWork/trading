@@ -86,6 +86,59 @@ class HistoricalDataManager:
             logger.warning(f"Failed to download {ticker} from Yahoo Finance: {e}. Using mock data.")
             return self.generate_mock_ohlcv(clean_sym, from_date, to_date)
 
+    def get_multi_decade_batch(
+        self,
+        symbols: List[str],
+        from_date: datetime,
+        to_date: datetime,
+        exchange_suffix: str = ".NS",
+        use_cache: bool = True,
+        max_workers: int = 12,
+        progress_callback: Optional[Any] = None,
+    ) -> Dict[str, pd.DataFrame]:
+        """
+        Fetches multi-decade historical data for a list of symbols concurrently.
+        Supports optional progress_callback(completed: int, total: int, current_symbol: str).
+        """
+        import concurrent.futures
+
+        results: Dict[str, pd.DataFrame] = {}
+        total = len(symbols)
+        if total == 0:
+            return results
+
+        completed = 0
+
+        def _fetch_single(sym: str) -> tuple:
+            df = self.get_multi_decade_data(
+                symbol=sym,
+                from_date=from_date,
+                to_date=to_date,
+                exchange_suffix=exchange_suffix,
+                use_cache=use_cache,
+            )
+            return sym, df
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, total)) as executor:
+            future_to_sym = {executor.submit(_fetch_single, sym): sym for sym in symbols}
+            for future in concurrent.futures.as_completed(future_to_sym):
+                sym = future_to_sym[future]
+                completed += 1
+                try:
+                    sym_res, df = future.result()
+                    if not df.empty:
+                        results[sym_res] = df
+                except Exception as e:
+                    logger.warning(f"Error fetching data for {sym}: {e}")
+
+                if progress_callback:
+                    try:
+                        progress_callback(completed, total, sym)
+                    except Exception as e:
+                        logger.debug(f"Progress callback error: {e}")
+
+        return results
+
     def get_historical_candles(
         self,
         symbol: str,

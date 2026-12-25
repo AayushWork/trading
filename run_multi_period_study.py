@@ -17,11 +17,8 @@ HIGH_GROWTH_UNIVERSE = [
 from_date = datetime(2000, 1, 1)
 to_date = datetime.now()
 
-universe_data = {}
-for sym in HIGH_GROWTH_UNIVERSE:
-    df = data_mgr.get_multi_decade_data(sym, from_date, to_date)
-    if not df.empty and len(df) > 200:
-        universe_data[sym] = df
+raw_batch = data_mgr.get_multi_decade_batch(HIGH_GROWTH_UNIVERSE, from_date, to_date)
+universe_data = {sym: df for sym, df in raw_batch.items() if not df.empty and len(df) > 200}
 
 def simulate_quant_momentum(
     data_dict,
