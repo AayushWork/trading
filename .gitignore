@@ -53,3 +53,8 @@ backtest_results/
 .vscode/
 *.swp
 *.swo
+
+# Node & MCP dependencies
+node_modules/
+mcp_server/node_modules/
+mcp_server/build/

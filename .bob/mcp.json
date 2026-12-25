@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "zerodha-trading": {
+      "command": "node",
+      "args": ["/Users/aayushgarg/.bob/playground/2026-12-25_11-50-41-T5Mdgd/mcp_server/build/index.js"]
+    }
+  }
+}
