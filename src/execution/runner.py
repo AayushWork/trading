@@ -127,7 +127,16 @@ class AutonomousTradingAgent:
         }
 
     def scan_and_execute(self, symbols: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-        """Scans the watchlist for breakout signals and executes allowed entries."""
+        """
+        All-in-One Autonomous Routine:
+        1. Automatically ratchets upward trailing stop-losses on Zerodha Cloud for all active holdings.
+        2. Checks available capital slots.
+        3. Scans for fresh breakout signals and executes new entries.
+        """
+        # Step 1: Automatically update and ratchet GTT trailing stops on existing positions
+        self.update_positions_and_stops()
+
+        # Step 2: Scan for fresh breakout opportunities
         symbols = symbols or DEFAULT_UNIVERSE
         self.log_activity(f"Starting market scan across {len(symbols)} symbols...")
 
