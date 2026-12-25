@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""
+Dashboard & Bot Launcher with Automatic Port Cleanup.
+Ensures ports 8500-8510 and 5000 are freed before launch and released on exit.
+"""
+
+import sys
+import subprocess
+from pathlib import Path
+
+from src.utils.port_cleaner import cleanup_ports, register_exit_cleanup
+
+WORKSPACE_DIR = Path(__file__).resolve().parent
+
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8506
+
+    print(f"🧹 Scanning and cleaning up stale ports (8500-8510, 5000)...")
+    freed = cleanup_ports()
+    if freed:
+        print(f"✅ Freed occupied port(s): {freed}")
+    else:
+        print("✅ Ports are clean and ready.")
+
+    register_exit_cleanup()
+
+    print(f"🚀 Launching Zerodha Algo Trading Lab & Execution Dashboard on http://localhost:{port}...")
+    streamlit_bin = WORKSPACE_DIR / ".venv/bin/streamlit"
+    cmd = [
+        str(streamlit_bin if streamlit_bin.exists() else "streamlit"),
+        "run",
+        "app.py",
+        "--server.port",
+        str(port),
+        "--server.headless",
+        "true",
+    ]
+
+    try:
+        proc = subprocess.run(cmd, cwd=WORKSPACE_DIR)
+        sys.exit(proc.returncode)
+    except KeyboardInterrupt:
+        print("\n🛑 Shutting down dashboard and cleaning up ports...")
+        cleanup_ports()
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
