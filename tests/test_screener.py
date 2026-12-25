@@ -14,3 +14,11 @@ def test_stock_screener_execution():
     assert "Status" in df.columns
     assert "LTP (₹)" in df.columns
     assert "Trend Score" in df.columns
+
+
+def test_stock_screener_generate_signals():
+    strategy = EMAMomentumBreakout()
+    screener = StockScreener(strategy=strategy)
+
+    signals = screener.scan_and_generate_signals(symbols=["RELIANCE", "TCS"])
+    assert isinstance(signals, list)

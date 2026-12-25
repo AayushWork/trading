@@ -2,6 +2,7 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
 import pandas as pd
 
+from src.strategies.base import BaseStrategy, TradeSignal, SignalType
 from src.strategies.ema_momentum import EMAMomentumBreakout
 from src.data.historical import HistoricalDataManager
 from src.utils.logger import get_logger
@@ -33,9 +34,45 @@ DEFAULT_UNIVERSE = NIFTY_500_MOMENTUM_GROWTH + NIFTY_50_BLUECHIPS + LIQUID_ETFS
 class StockScreener:
     """Scans and ranks market universe for high-probability setups."""
 
-    def __init__(self, data_manager: Optional[HistoricalDataManager] = None, strategy: Optional[EMAMomentumBreakout] = None):
+    def __init__(self, data_manager: Optional[HistoricalDataManager] = None, strategy: Optional[BaseStrategy] = None):
         self.data_mgr = data_manager or HistoricalDataManager()
         self.strategy = strategy or EMAMomentumBreakout()
+
+    def scan_and_generate_signals(
+        self,
+        symbols: Optional[List[str]] = None,
+        lookback_days: int = 400,
+    ) -> List[TradeSignal]:
+        """Scans the universe and returns actionable BUY TradeSignals."""
+        symbols = symbols or DEFAULT_UNIVERSE
+        logger.info(f"Scanning {len(symbols)} stocks for actionable signals...")
+
+        to_date = datetime.now()
+        from_date = to_date - timedelta(days=lookback_days)
+        signals: List[TradeSignal] = []
+
+        for sym in symbols:
+            try:
+                df = self.data_mgr.get_historical_candles(
+                    symbol=sym,
+                    instrument_token=0,
+                    from_date=from_date,
+                    to_date=to_date,
+                    interval="day",
+                )
+
+                if df.empty or len(df) < 50:
+                    continue
+
+                df_ind = self.strategy.calculate_indicators(df)
+                signal = self.strategy.generate_signal(df_ind, sym)
+
+                if signal and signal.signal_type == SignalType.BUY:
+                    signals.append(signal)
+            except Exception as e:
+                logger.debug(f"Error evaluating signals for {sym}: {e}")
+
+        return signals
 
     def scan_universe(
         self,
