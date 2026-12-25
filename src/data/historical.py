@@ -106,8 +106,8 @@ class HistoricalDataManager:
             df = pd.read_csv(cache_file, parse_dates=["date"], index_col="date")
             return df
 
-        if self.kite is None:
-            # If no Kite client, try multi-decade yfinance first
+        if self.kite is None or instrument_token <= 0:
+            # When no token or running offline/after-hours, use adjusted Yahoo Finance data
             if interval == "day":
                 return self.get_multi_decade_data(symbol, from_date, to_date, use_cache=use_cache)
             return self.generate_mock_ohlcv(symbol, from_date, to_date, interval=interval)
@@ -122,8 +122,8 @@ class HistoricalDataManager:
             )
 
             if not records:
-                logger.warning(f"No records returned for {symbol} ({instrument_token})")
-                return pd.DataFrame()
+                logger.debug(f"No Kite records for {symbol} ({instrument_token}). Falling back to Yahoo Finance.")
+                return self.get_multi_decade_data(symbol, from_date, to_date, use_cache=use_cache)
 
             df = pd.DataFrame(records)
             df["date"] = pd.to_datetime(df["date"])
@@ -136,7 +136,7 @@ class HistoricalDataManager:
 
             return df
         except Exception as e:
-            logger.error(f"Error fetching historical data from Kite for {symbol}: {e}")
+            logger.debug(f"Error fetching historical data from Kite for {symbol}: {e}. Falling back to Yahoo Finance.")
             return self.get_multi_decade_data(symbol, from_date, to_date, use_cache=use_cache)
 
     @staticmethod

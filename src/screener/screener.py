@@ -104,13 +104,13 @@ class StockScreener:
                 latest = df_ind.iloc[-1]
 
                 close = float(latest["close"])
-                ema_20 = float(latest["ema_20"])
-                ema_50 = float(latest["ema_50"])
-                ema_200 = float(latest["ema_200"])
-                rsi = float(latest["rsi"])
-                atr = float(latest["atr"])
+                ema_20 = float(latest["ema_20"]) if "ema_20" in latest else (float(latest["ema_21"]) if "ema_21" in latest else close)
+                ema_50 = float(latest["ema_50"]) if "ema_50" in latest else (float(latest["ema_34"]) if "ema_34" in latest else close)
+                ema_200 = float(latest["ema_200"]) if "ema_200" in latest else (float(latest["ema_100"]) if "ema_100" in latest else close)
+                rsi = float(latest["rsi"]) if "rsi" in latest else 55.0
+                atr = float(latest["atr"]) if "atr" in latest else (float(latest["atr_20"]) if "atr_20" in latest else (0.02 * close))
 
-                signal = self.strategy.generate_signal(df, sym)
+                signal = self.strategy.generate_signal(df_ind, sym)
 
                 if signal and signal.signal_type.value == "BUY":
                     status = "🟢 BUY TRIGGER"
