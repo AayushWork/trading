@@ -10,7 +10,7 @@ from src.utils.logger import get_logger
 
 logger = get_logger("utils.port_cleaner")
 
-DEFAULT_PORTS = [8500, 8501, 8502, 8503, 8504, 8505, 8506, 8507, 8508, 8509, 8510, 5000]
+DEFAULT_PORTS = [8500, 8501, 8502, 8503, 8504, 8505, 8506, 8507, 8508, 8509, 8510, 8511, 8512, 8513, 8514, 8515, 5000]
 
 
 def is_port_in_use(port: int) -> bool:
@@ -20,8 +20,9 @@ def is_port_in_use(port: int) -> bool:
 
 
 def kill_process_on_port(port: int, current_pid: Optional[int] = None) -> bool:
-    """Finds and kills any process listening on the specified port, excluding current process."""
+    """Finds and forcefully terminates any process listening on the specified port."""
     current_pid = current_pid or os.getpid()
+    killed = False
     try:
         cmd = f"lsof -ti tcp:{port}"
         pids_str = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL).strip()
@@ -31,26 +32,25 @@ def kill_process_on_port(port: int, current_pid: Optional[int] = None) -> bool:
                 if pid != current_pid:
                     try:
                         os.kill(pid, signal.SIGKILL)
-                        logger.info(f"Cleaned up stale process (PID {pid}) on port {port}.")
-                    except ProcessLookupError:
+                        logger.info(f"Terminated stale process PID {pid} on port {port}.")
+                        killed = True
+                    except (ProcessLookupError, PermissionError):
                         pass
-            return True
     except subprocess.CalledProcessError:
         pass
     except Exception as e:
         logger.debug(f"Error checking port {port}: {e}")
-    return False
+    return killed
 
 
 def cleanup_ports(ports: Optional[List[int]] = None, current_pid: Optional[int] = None) -> List[int]:
-    """Scans and frees all listed ports (default: 8500-8510, 5000)."""
+    """Scans and forcefully frees all listed ports (default: 8500-8510, 5000)."""
     ports = ports or DEFAULT_PORTS
     current_pid = current_pid or os.getpid()
     freed = []
     for port in ports:
-        if is_port_in_use(port):
-            if kill_process_on_port(port, current_pid):
-                freed.append(port)
+        if kill_process_on_port(port, current_pid):
+            freed.append(port)
     return freed
 
 

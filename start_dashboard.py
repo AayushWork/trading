@@ -14,7 +14,7 @@ WORKSPACE_DIR = Path(__file__).resolve().parent
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8506
+    port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8500
 
     print(f"🧹 Scanning and cleaning up stale ports (8500-8510, 5000)...")
     freed = cleanup_ports()

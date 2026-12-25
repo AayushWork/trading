@@ -48,15 +48,15 @@ High-alpha algorithmic trading system and research lab built for Zerodha Kite Co
    - Fetches and caches all 500 official constituents directly from NSE archives (`ind_nifty500list.csv`).
 
 9. **Dashboard & Port Cleaner (`app.py`, `start_dashboard.py`, `src/utils/port_cleaner.py`)**:
-   - Streamlit dashboard at `http://localhost:8505` (or next free port).
-   - Automatically cleans occupied ports `8500–8510` and `5000` on startup and exit.
+   - Streamlit dashboard pinned to `http://localhost:8500`.
+   - Automatically cleans occupied ports `8500–8515` and `5000` on startup and exit.
 
 10. **MCP Server (`mcp_server/`, `.bob/mcp.json`)**:
     - Exposes 7 tools: `zerodha_get_login_url`, `zerodha_submit_request_token`, `zerodha_get_portfolio_status`, `zerodha_scan_market_opportunities`, `zerodha_execute_scan_trades`, `zerodha_update_trailing_stops`, `zerodha_emergency_square_off`.
 
 ## Daily Operating Routine
 
-1. **Launch**: `./.venv/bin/python3 start_dashboard.py` (opens Streamlit).
+1. **Launch**: `./.venv/bin/python3 start_dashboard.py` (opens Streamlit on `http://localhost:8500`).
 2. **Morning Auth (9:00–9:15 AM)**: Click 1-Click Login button, authenticate via Zerodha OAuth redirect.
 3. **Execute Entries (9:20 AM)**: Click `▶ Run Watchlist Scan & Execute Entries` (or trigger via MCP tools in Bob chat).
    - Ratchets active trailing stop-losses on Zerodha GTT.
