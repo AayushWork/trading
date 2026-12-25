@@ -1,0 +1,31 @@
+import pytest
+from datetime import datetime, timedelta
+
+from config.config import RiskConfig
+from src.risk.risk_manager import RiskManager
+from src.strategies.ema_momentum import EMAMomentumBreakout
+from src.backtest.backtester import Backtester
+from src.data.historical import HistoricalDataManager
+
+
+def test_backtester_runs_and_produces_metrics():
+    strategy = EMAMomentumBreakout()
+    risk_cfg = RiskConfig(initial_capital=100000.0)
+    risk_mgr = RiskManager(risk_cfg)
+    backtester = Backtester(strategy=strategy, risk_manager=risk_mgr, initial_capital=100000.0)
+
+    from_date = datetime(2025, 1, 1)
+    to_date = datetime(2025, 12, 31)
+
+    data_feed = {
+        "RELIANCE": HistoricalDataManager.generate_mock_ohlcv("RELIANCE", from_date, to_date),
+        "TCS": HistoricalDataManager.generate_mock_ohlcv("TCS", from_date, to_date),
+    }
+
+    report = backtester.run(data_feed)
+
+    assert "initial_capital" in report
+    assert report["initial_capital"] == 100000.0
+    assert "total_return_pct" in report
+    assert "win_rate_pct" in report
+    assert "final_portfolio_value" in report

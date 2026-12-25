@@ -1,0 +1,64 @@
+# ==============================================================================
+# Trading Bot Configuration
+# ==============================================================================
+
+app:
+  name: "Zerodha Algo Trading System"
+  version: "1.0.0"
+  mode: "paper" # "paper" (simulation) or "live" (real orders)
+  log_level: "INFO" # DEBUG, INFO, WARNING, ERROR
+
+capital_and_risk:
+  initial_capital: 100000.0 # ₹1,00,000 INR
+  max_risk_per_trade_percent: 1.0 # Max 1% risk per trade (₹1,000)
+  max_capital_per_trade_percent: 25.0 # Max 25% of total capital in a single stock
+  max_daily_loss_percent: 2.0 # Max 2% total drawdown per day (Kill switch: ₹2,000)
+  max_open_positions: 3 # Max concurrent open positions
+  reward_risk_ratio: 2.0 # Minimum Reward to Risk ratio (1:2)
+
+market:
+  exchange: "NSE" # NSE / BSE / NFO
+  product: "CNC" # "CNC" (Delivery/Swing) or "MIS" (Intraday)
+  timeframe: "day" # "5minute", "15minute", "60minute", "day"
+  trading_hours:
+    start_time: "09:15"
+    end_time: "15:15"
+    intraday_square_off: "15:15"
+
+watchlist:
+  - symbol: "RELIANCE"
+    exchange: "NSE"
+    token: 738561
+  - symbol: "TCS"
+    exchange: "NSE"
+    token: 2953217
+  - symbol: "HDFCBANK"
+    exchange: "NSE"
+    token: 341249
+  - symbol: "INFY"
+    exchange: "NSE"
+    token: 408065
+  - symbol: "ICICIBANK"
+    exchange: "NSE"
+    token: 1270529
+  - symbol: "ITC"
+    exchange: "NSE"
+    token: 424961
+  - symbol: "LT"
+    exchange: "NSE"
+    token: 2939649
+  - symbol: "SBIN"
+    exchange: "NSE"
+    token: 779521
+
+strategy:
+  name: "EMAMomentumBreakout"
+  params:
+    fast_ema: 20
+    slow_ema: 50
+    trend_ema: 200
+    rsi_period: 14
+    rsi_min: 50.0
+    rsi_max: 75.0
+    atr_period: 14
+    atr_multiplier_sl: 1.5 # SL = Entry - (1.5 * ATR)

@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  trading-bot:
+    build: .
+    container_name: zerodha_trading_bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./logs:/app/logs
+      - ./data_cache:/app/data_cache
+      - ./.token_cache.json:/app/.token_cache.json
+    environment:
+      - TRADING_MODE=paper
+      - PYTHONUNBUFFERED=1
