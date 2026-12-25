@@ -8,14 +8,26 @@ from src.utils.logger import get_logger
 
 logger = get_logger("screener")
 
-# Extended Indian Market Universe (Nifty 50 Core Leaders)
-DEFAULT_UNIVERSE = [
+# Presets by Category
+NIFTY_50_BLUECHIPS = [
     "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK",
     "ITC", "LT", "SBIN", "BHARTIARTL", "KOTAKBANK",
-    "HINDUNILVR", "AXISBANK", "BAJFINANCE", "ASIANPAINT", "MARUTI",
-    "TITAN", "SUNPHARMA", "TATAMOTORS", "TATASTEEL", "NTPC",
-    "POWERGRID", "M&M", "ADANIENT", "ADANIPORTS", "ULTRACEMCO"
+    "HINDUNILVR", "AXISBANK", "ASIANPAINT", "MARUTI",
+    "SUNPHARMA", "NTPC", "POWERGRID", "M&M", "ADANIENT", "ULTRACEMCO"
 ]
+
+NIFTY_500_MOMENTUM_GROWTH = [
+    "TRENT", "DIXON", "POLYCAB", "PERSISTENT", "ASTRAL",
+    "BEL", "HAL", "SOLARINDS", "TITAN", "BAJFINANCE",
+    "CUMMINSIND", "HAVELLS", "COFORGE", "DEEPAKNTR",
+    "PIIND", "VOLTAS", "CHOLAFIN", "SUPREMEIND"
+]
+
+LIQUID_ETFS = [
+    "NIFTYBEES", "JUNIORBEES", "BANKBEES", "ITBEES"
+]
+
+DEFAULT_UNIVERSE = NIFTY_500_MOMENTUM_GROWTH + NIFTY_50_BLUECHIPS + LIQUID_ETFS
 
 
 class StockScreener:
@@ -30,7 +42,6 @@ class StockScreener:
         symbols: Optional[List[str]] = None,
         lookback_days: int = 400,
     ) -> pd.DataFrame:
-        """Scans list of stocks and returns actionable setups with risk levels."""
         symbols = symbols or DEFAULT_UNIVERSE
         logger.info(f"Scanning {len(symbols)} stocks for trade setups...")
 
@@ -49,12 +60,11 @@ class StockScreener:
                     interval="day",
                 )
 
-                if df.empty or len(df) < 200:
+                if df.empty or len(df) < 150:
                     continue
 
                 df_ind = self.strategy.calculate_indicators(df)
                 latest = df_ind.iloc[-1]
-                prev = df_ind.iloc[-2]
 
                 close = float(latest["close"])
                 ema_20 = float(latest["ema_20"])
@@ -62,12 +72,9 @@ class StockScreener:
                 ema_200 = float(latest["ema_200"])
                 rsi = float(latest["rsi"])
                 atr = float(latest["atr"])
-                volume = float(latest["volume"])
 
-                # Check Signal
                 signal = self.strategy.generate_signal(df, sym)
 
-                # Classify Setup Stage
                 if signal and signal.signal_type.value == "BUY":
                     status = "🟢 BUY TRIGGER"
                     sl = signal.stop_loss
@@ -89,7 +96,6 @@ class StockScreener:
                     target = 0.0
                     action = "Below Key Averages"
 
-                # Trend Score (0 to 100)
                 score = 0
                 if close > ema_200:
                     score += 30
