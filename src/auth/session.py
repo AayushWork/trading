@@ -149,7 +149,7 @@ class KiteAuthManager:
                         self.send_response(400)
                         self.send_header("Content-type", "text/html")
                         self.end_headers()
-                        self.wfile.write(b"<h2>❌ Missing request_token in callback URL</h2>")
+                        self.wfile.write("<h2>❌ Missing request_token in callback URL</h2>".encode("utf-8"))
                 else:
                     self.send_response(404)
                     self.end_headers()
