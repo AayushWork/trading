@@ -18,8 +18,9 @@ class TradeCheckResult:
 class RiskManager:
     """Enforces mathematical position sizing, per-trade risk limits, and circuit breakers with dynamic compounding."""
 
-    def __init__(self, risk_config: RiskConfig):
+    def __init__(self, risk_config: RiskConfig, sizing_mode: str = "full_capital"):
         self.config = risk_config
+        self.sizing_mode = sizing_mode  # "full_capital" or "fixed_risk"
         self.current_capital = self.config.initial_capital
         self.daily_realized_pnl = 0.0
         self.daily_unrealized_pnl = 0.0
@@ -36,7 +37,6 @@ class RiskManager:
         self.daily_unrealized_pnl = unrealized_pnl
         total_pnl = self.daily_realized_pnl + self.daily_unrealized_pnl
 
-        # Max daily drawdown threshold in currency (e.g. 2% of equity)
         max_daily_loss = (self.config.max_daily_loss_percent / 100.0) * self.current_capital
 
         if total_pnl <= -max_daily_loss:
@@ -56,7 +56,7 @@ class RiskManager:
         current_open_positions: int = 0,
         available_cash: Optional[float] = None,
     ) -> TradeCheckResult:
-        """Validates trade feasibility and calculates exact quantity using strict risk-to-reward."""
+        """Calculates exact quantity based on sizing mode (Full Capital Allocation vs Fixed Risk)."""
         # 1. Circuit breaker check
         if self.circuit_breaker_triggered:
             return TradeCheckResult(
@@ -77,44 +77,28 @@ class RiskManager:
                 reason=f"Max open positions ({self.config.max_open_positions}) reached.",
             )
 
-        # 3. Valid stop loss check
-        risk_per_share = entry_price - stop_loss
-        if risk_per_share <= 0:
-            return TradeCheckResult(
-                is_allowed=False,
-                quantity=0,
-                risk_amount=0.0,
-                capital_required=0.0,
-                reason=f"Invalid stop loss: Entry ({entry_price}) must be higher than SL ({stop_loss}).",
-            )
+        # 3. Capital allocation per position slot
+        slot_fraction = 1.0 / max(self.config.max_open_positions, 1)
+        target_slot_capital = self.current_capital * slot_fraction
 
-        # 4. Reward to Risk check (only if fixed target is supplied)
-        if target_price is not None and target_price > 0:
-            reward_per_share = target_price - entry_price
-            if reward_per_share > 0:
-                rr_ratio = reward_per_share / risk_per_share
-                if round(rr_ratio, 2) < round(self.config.reward_risk_ratio, 2):
-                    return TradeCheckResult(
-                        is_allowed=False,
-                        quantity=0,
-                        risk_amount=0.0,
-                        capital_required=0.0,
-                        reason=f"Reward:Risk ratio ({rr_ratio:.2f}) is below minimum requirement ({self.config.reward_risk_ratio}:1).",
-                    )
-
-        # 5. Quantity calculation based on maximum risk % per trade
-        max_risk_amount = (self.config.max_risk_per_trade_percent / 100.0) * self.current_capital
-        qty_by_risk = int(max_risk_amount / risk_per_share)
-
-        # 6. Maximum capital cap per position (divide available capital evenly across max open positions)
-        effective_cap_pct = max(self.config.max_capital_per_trade_percent, 100.0 / max(self.config.max_open_positions, 1))
-        max_capital_allocation = (effective_cap_pct / 100.0) * self.current_capital
         if available_cash is not None:
-            max_capital_allocation = min(max_capital_allocation, available_cash)
+            allocated_capital = min(target_slot_capital, available_cash)
+        else:
+            allocated_capital = target_slot_capital
 
-        qty_by_capital = int(max_capital_allocation / entry_price)
+        if self.sizing_mode == "full_capital":
+            # 100% Capital Deployment into top momentum leaders
+            final_quantity = int(allocated_capital / entry_price)
+        else:
+            # Fixed 1-2% risk per share model
+            risk_per_share = entry_price - stop_loss
+            if risk_per_share <= 0:
+                risk_per_share = 0.05 * entry_price
 
-        final_quantity = min(qty_by_risk, qty_by_capital)
+            max_risk_amount = (self.config.max_risk_per_trade_percent / 100.0) * self.current_capital
+            qty_by_risk = int(max_risk_amount / risk_per_share)
+            qty_by_cap = int(allocated_capital / entry_price)
+            final_quantity = min(qty_by_risk, qty_by_cap)
 
         if final_quantity <= 0:
             return TradeCheckResult(
@@ -122,10 +106,11 @@ class RiskManager:
                 quantity=0,
                 risk_amount=0.0,
                 capital_required=0.0,
-                reason="Calculated quantity is 0 (price or risk parameters too high for available capital).",
+                reason="Insufficient capital to buy at least 1 unit.",
             )
 
         capital_required = final_quantity * entry_price
+        risk_per_share = (entry_price - stop_loss) if (entry_price > stop_loss > 0) else (0.05 * entry_price)
         total_risk = final_quantity * risk_per_share
 
         return TradeCheckResult(

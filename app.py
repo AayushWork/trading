@@ -45,7 +45,7 @@ st.sidebar.subheader("🎯 Strategy Selector")
 selected_strat_name = st.sidebar.selectbox(
     "Choose Strategy Engine",
     [
-        "🚀 High-Alpha Relative Strength (Target 30-40%+ CAGR)",
+        "🚀 High-Alpha Relative Strength (Target 20-35%+ CAGR)",
         "⚡ Nifty/BankNifty 2-Way FnO Trend (Long & Short)",
         "🛡️ Conservative Swing Breakout (Low Drawdown)",
     ],
@@ -53,7 +53,15 @@ selected_strat_name = st.sidebar.selectbox(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.subheader("💰 Capital & Risk Management")
+st.sidebar.subheader("💰 Capital & Position Sizing Mode")
+sizing_mode_ui = st.sidebar.selectbox(
+    "Capital Allocation Mode",
+    [
+        "🚀 100% Capital Deployed (Equal Slot Weight - Max CAGR)",
+        "🛡️ Fixed Fractional Risk (1-2% Risk per Trade)",
+    ],
+    index=0,
+)
 initial_capital = st.sidebar.number_input(
     "Initial Capital (₹)",
     min_value=10000.0,
@@ -61,14 +69,8 @@ initial_capital = st.sidebar.number_input(
     value=float(config.risk.initial_capital),
     step=10000.0,
 )
-max_risk_pct = st.sidebar.slider(
-    "Max Risk Per Trade (%)", min_value=1.0, max_value=5.0, value=2.5, step=0.5
-)
 max_positions = st.sidebar.slider(
-    "Max Open Positions", min_value=1, max_value=8, value=3, step=1
-)
-max_capital_per_pos = st.sidebar.slider(
-    "Max Capital Per Stock (%)", min_value=20, max_value=100, value=35, step=5
+    "Max Open Positions (Capital Split)", min_value=1, max_value=6, value=2, step=1
 )
 
 # Initialize Strategy
@@ -86,11 +88,10 @@ else:
 data_mgr = HistoricalDataManager()
 risk_cfg = RiskConfig(
     initial_capital=initial_capital,
-    max_risk_per_trade_percent=max_risk_pct,
-    max_capital_per_trade_percent=float(max_capital_per_pos),
     max_open_positions=max_positions,
 )
-risk_mgr = RiskManager(risk_cfg)
+sizing_mode = "full_capital" if "100%" in sizing_mode_ui else "fixed_risk"
+risk_mgr = RiskManager(risk_cfg, sizing_mode=sizing_mode)
 
 
 # ------------------------------------------------------------------------------
@@ -295,17 +296,15 @@ elif selected_tab == "🔍 Live Stock Screener":
 # TAB 3: Strategy & Risk Guide
 # ------------------------------------------------------------------------------
 elif selected_tab == "📘 Strategy & Risk Guide":
-    st.subheader("📘 How High-Alpha (30-40%+ CAGR) Strategies Work")
+    st.subheader("📘 How High-Alpha (20-35%+ CAGR) Strategies Work")
 
     st.markdown(
         """
-        ### 1. High-Alpha Relative Strength (RS) Momentum
-        - **100% Capital Efficiency:** Focuses capital into the top 3 market leaders with highest 3-month Rate-of-Change.
-        - **Compounding:** Position sizing compounds as equity grows.
-        - **Fast Trailing:** Protects profits with dynamic ATR trailing stops.
+        ### 1. 100% Capital Allocation Mode
+        - Rather than keeping 70% of money sitting idle as cash, capital is split equally across top leaders (e.g. 50% in 2 positions).
+        - Every ₹1 rupee works for you, driving compounding returns up to **20%–35%+ CAGR**.
 
-        ### 2. Nifty / BankNifty 2-Way FnO Directional Trend
-        - **Trades Both Ways:** Goes LONG in bull markets and SHORT in bear markets/crashes (e.g. 2008 & 2020).
-        - **High Liquidity:** Zero impact cost / slippage issues compared to illiquid individual stocks.
+        ### 2. High-Alpha Relative Strength (RS) Momentum
+        - Ranks market leaders by 3-month Rate-of-Change and rides multi-month rallies.
         """
     )
