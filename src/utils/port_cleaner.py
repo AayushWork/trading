@@ -21,11 +21,17 @@ def is_port_in_use(port: int) -> bool:
 
 def kill_process_on_port(port: int, current_pid: Optional[int] = None) -> bool:
     """Finds and forcefully terminates any process listening on the specified port."""
+    import time
     current_pid = current_pid or os.getpid()
     killed = False
     try:
-        cmd = f"lsof -ti tcp:{port}"
+        # Check specifically for processes listening on the port
+        cmd = f"lsof -ti :{port} -sTCP:LISTEN"
         pids_str = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL).strip()
+        if not pids_str:
+            cmd = f"lsof -ti tcp:{port}"
+            pids_str = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL).strip()
+
         if pids_str:
             pids = [int(p) for p in pids_str.split() if p.isdigit()]
             for pid in pids:
@@ -36,6 +42,8 @@ def kill_process_on_port(port: int, current_pid: Optional[int] = None) -> bool:
                         killed = True
                     except (ProcessLookupError, PermissionError):
                         pass
+        if killed:
+            time.sleep(0.15)
     except subprocess.CalledProcessError:
         pass
     except Exception as e:

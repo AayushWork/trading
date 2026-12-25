@@ -21,3 +21,8 @@ def test_port_cleaner_detects_and_frees_bound_port():
 
     sock.close()
     assert is_port_in_use(test_port) is False
+
+
+def test_sitecustomize_imports_cleanly():
+    import sitecustomize
+    assert sitecustomize is not None

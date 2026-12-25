@@ -21,6 +21,9 @@ from src.screener.screener import (
     LIQUID_ETFS,
 )
 from src.execution.runner import AutonomousTradingAgent
+from src.utils.port_cleaner import register_exit_cleanup
+
+register_exit_cleanup()
 
 FULL_UNIVERSE = ["^NSEI", "^NSEBANK"] + DEFAULT_UNIVERSE
 
