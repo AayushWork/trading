@@ -12,7 +12,7 @@ logger = get_logger("backtest")
 
 
 class Backtester:
-    """Historical event-driven backtesting engine for multi-decade analysis."""
+    """Historical event-driven backtesting engine with Long/Short and FnO Futures leverage support."""
 
     def __init__(
         self,
@@ -38,23 +38,24 @@ class Backtester:
         )
 
         if not all_timestamps:
-            logger.warning("No data found for backtesting.")
             return {}
 
         min_lookback = max(self.strategy.params.get("trend_ema", 50), 30)
+        is_fno = "FnO" in self.strategy.name or any(s.startswith("^") for s in data_feed.keys())
+        leverage = 3.0 if is_fno else 1.0  # FnO Index Futures operates with ~3x margin leverage
 
         for current_time in all_timestamps:
-            # 1. Update equity for compounding
+            # 1. Update compounding equity
             self.risk_manager.set_current_equity(self.broker.portfolio_value)
 
-            # 2. Update prices and trailing stops for open positions
+            # 2. Update price and trailing stop
             for symbol, pos in list(self.broker.positions.items()):
                 if symbol in data_feed and current_time in data_feed[symbol].index:
                     current_bar = data_feed[symbol].loc[current_time]
                     close_price = float(current_bar["close"])
-                    self.broker.update_market_price(symbol, close_price, timestamp=current_time, trail_sl=True)
+                    self.broker.update_market_price(symbol, close_price, timestamp=current_time)
 
-            # 3. Evaluate strategy signals for each instrument
+            # 3. Evaluate strategy signals
             for symbol, df in data_feed.items():
                 if current_time not in df.index:
                     continue
@@ -69,34 +70,60 @@ class Backtester:
 
                 current_price = float(historical_slice.iloc[-1]["close"])
 
-                if signal.signal_type == SignalType.BUY and symbol not in self.broker.positions:
-                    open_pos_count = len(self.broker.positions)
-                    check = self.risk_manager.calculate_position_size(
-                        entry_price=signal.entry_price,
-                        stop_loss=signal.stop_loss,
-                        target_price=signal.target_price,
-                        current_open_positions=open_pos_count,
-                        available_cash=self.broker.cash,
-                    )
-                    if check.is_allowed and check.quantity > 0:
-                        self.broker.place_buy_order(
-                            symbol=symbol,
-                            quantity=check.quantity,
-                            price=signal.entry_price,
+                # Handle BUY / LONG Signal
+                if signal.signal_type == SignalType.BUY:
+                    if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
+                        # Cover short first
+                        self.broker.place_sell_order(symbol, price=current_price, reason="Reverse to Long", timestamp=current_time)
+
+                    if symbol not in self.broker.positions:
+                        open_pos_count = len(self.broker.positions)
+                        check = self.risk_manager.calculate_position_size(
+                            entry_price=signal.entry_price,
                             stop_loss=signal.stop_loss,
                             target_price=signal.target_price,
-                            timestamp=current_time,
+                            current_open_positions=open_pos_count,
+                            available_cash=self.broker.cash,
                         )
+                        if check.is_allowed and check.quantity > 0:
+                            self.broker.place_buy_order(
+                                symbol=symbol,
+                                quantity=check.quantity,
+                                price=signal.entry_price,
+                                stop_loss=signal.stop_loss,
+                                target_price=signal.target_price,
+                                leverage=leverage,
+                                timestamp=current_time,
+                            )
 
-                elif signal.signal_type == SignalType.SELL and symbol in self.broker.positions:
-                    self.broker.place_sell_order(
-                        symbol=symbol,
-                        price=current_price,
-                        reason=signal.reason,
-                        timestamp=current_time,
-                    )
+                # Handle SELL / SHORT Signal
+                elif signal.signal_type == SignalType.SELL:
+                    if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
+                        # Close long
+                        self.broker.place_sell_order(symbol, price=current_price, reason=signal.reason, timestamp=current_time)
 
-            # Record daily equity point
+                    if is_fno and symbol not in self.broker.positions:
+                        # Open 2-way Short Position in FnO mode
+                        open_pos_count = len(self.broker.positions)
+                        check = self.risk_manager.calculate_position_size(
+                            entry_price=signal.entry_price,
+                            stop_loss=signal.stop_loss,
+                            target_price=signal.target_price,
+                            current_open_positions=open_pos_count,
+                            available_cash=self.broker.cash,
+                        )
+                        if check.is_allowed and check.quantity > 0:
+                            self.broker.place_short_order(
+                                symbol=symbol,
+                                quantity=check.quantity,
+                                price=signal.entry_price,
+                                stop_loss=signal.stop_loss,
+                                target_price=signal.target_price,
+                                leverage=leverage,
+                                timestamp=current_time,
+                            )
+
+            # Record daily equity
             self.equity_curve.append(
                 {
                     "date": current_time,
@@ -109,8 +136,8 @@ class Backtester:
         return self._generate_report(all_timestamps)
 
     def _generate_report(self, all_timestamps: List[datetime]) -> Dict[str, Any]:
-        """Calculates multi-decade performance analytics, CAGR, Sharpe, and Drawdown."""
-        trades = [o for o in self.broker.order_history if o.transaction_type == "SELL"]
+        """Calculates performance analytics from the trade log."""
+        trades = [o for o in self.broker.order_history if o.transaction_type in ("SELL", "COVER")]
         total_trades = len(trades)
         winning_trades = [t for t in trades if t.pnl > 0]
         losing_trades = [t for t in trades if t.pnl <= 0]
@@ -127,7 +154,6 @@ class Backtester:
         final_portfolio_value = self.broker.portfolio_value
         total_return_pct = ((final_portfolio_value - self.initial_capital) / self.initial_capital) * 100.0
 
-        # Calculate CAGR & Drawdown from equity curve
         eq_df = pd.DataFrame(self.equity_curve)
         cagr_pct = 0.0
         max_drawdown_pct = 0.0
@@ -135,7 +161,6 @@ class Backtester:
 
         if not eq_df.empty:
             eq_df.set_index("date", inplace=True)
-            # Duration in years
             start_dt = eq_df.index[0]
             end_dt = eq_df.index[-1]
             years = max((end_dt - start_dt).days / 365.25, 0.1)
@@ -143,19 +168,17 @@ class Backtester:
             if final_portfolio_value > 0:
                 cagr_pct = (((final_portfolio_value / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
 
-            # Drawdown
             rolling_max = eq_df["portfolio_value"].cummax()
             drawdowns = (eq_df["portfolio_value"] - rolling_max) / rolling_max * 100.0
             max_drawdown_pct = abs(float(drawdowns.min())) if not drawdowns.empty else 0.0
 
-            # Daily Sharpe ratio (assuming 6% annual risk-free rate)
             daily_returns = eq_df["portfolio_value"].pct_change().dropna()
             if len(daily_returns) > 1 and daily_returns.std() > 0:
                 rf_daily = (1 + 0.06) ** (1 / 252) - 1
                 excess_returns = daily_returns - rf_daily
                 sharpe_ratio = float((excess_returns.mean() / daily_returns.std()) * np.sqrt(252))
 
-        report = {
+        return {
             "initial_capital": self.initial_capital,
             "final_portfolio_value": round(final_portfolio_value, 2),
             "net_profit": round(net_profit, 2),
@@ -174,4 +197,3 @@ class Backtester:
             "equity_df": eq_df,
             "trades_list": trades,
         }
-        return report
