@@ -22,11 +22,11 @@ Python 3.9 project. Daily bars only, NSE equities, long-only (the FnO strategy c
 | `config/config.py`, `config/settings.yaml` | Config; env vars below |
 | `src/auth/session.py` | `KiteAuthManager`: login URL, request_token exchange, token cached in `.token_cache.json` (valid for the day), callback listener on 127.0.0.1:5000 |
 | `src/data/historical.py` | `HistoricalDataManager`: Yahoo Finance daily data + disk cache |
-| `src/strategies/` | `pattern_breakout.py` (VCP; the `AutonomousTradingAgent` constructor default), `relative_strength.py`, `ema_momentum.py`, `fno_momentum.py`, `adaptive_meta.py`, `momentum_rotation.py` (pure functions), `base.py` |
+| `src/strategies/` | `pattern_breakout.py` (VCP; the `AutonomousTradingAgent` constructor default), `relative_strength.py`, `ema_momentum.py`, `fno_momentum.py`, `adaptive_meta.py`, `momentum_rotation.py` (pure functions), `sepa.py` (research building blocks), `base.py` |
 | `src/screener/screener.py` | `StockScreener.scan_universe` (table) and `scan_and_generate_signals` (BUY signals ranked by 63-bar return) |
 | `src/risk/risk_manager.py` | Slot sizing, daily-loss circuit breaker, `compute_trailing_stop` |
 | `src/execution/` | `paper_broker.py`, `order_manager.py` (paper/live dispatch, GTT), `runner.py` (`AutonomousTradingAgent`), `charges_calculator.py` |
-| `src/backtest/` | `backtester.py` (event-driven, per-stock strategies), `rotation_backtest.py` (monthly rotation) |
+| `src/backtest/` | `backtester.py` (event-driven, per-stock strategies), `rotation_backtest.py` (monthly rotation), `sepa_backtest.py` (research) |
 | `src/utils/port_cleaner.py` | Port constants (dashboard 8500, callback 5000) and safe stale-process cleanup |
 | `scripts/verify_cache.py` | Audits and repairs `data_cache/` against fresh Yahoo data |
 | `mcp_server/` | TypeScript MCP server; build with `npm run build` in that folder |
@@ -59,8 +59,27 @@ Python 3.9 project. Daily bars only, NSE equities, long-only (the FnO strategy c
 - Which positions are "the rotation's": paper = positions with `trailing_enabled=False`; live = symbols in `.rotation_book.json` (git-ignored; written by `rotation_book.py`) that Kite still holds. Other holdings are never planned or sold. Spendable live cash = 99% of Kite equity `net` margin.
 - `execute_momentum_rotation(plan, confirm_live=False)`: paper simulates fills at the plan prices; live needs `confirm_live=True` and an authenticated session, cancels GTTs on sells, sells first, then buys with CNC market orders via `OrderManager.place_market_order` (no stop). Failed orders are not recorded in the book, so re-running the plan retries them. Sale proceeds being usable for same-day buys is assumed, not verified.
 - Run once a month on the last trading day; nothing in between. Stops (15–30% below entry, slot kept in cash) were tested on the point-in-time universe and cut returns by ~1–6 points a year without reliably reducing max drawdown, so none are used.
-- Kite's order API rejects orders with "No IPs configured for this app" until the machine's public IP is registered in the Kite developer console.
+- Kite's order API rejects orders with "No IPs configured for this app" until the machine's public IP is whitelisted in the Kite developer console (Profile -> IP Whitelist, max two IPs, changeable once a week; required since 1 April 2026 for all API order placement; read-only APIs and the market-data stream are exempt). A home broadband static IP costs about Rs 350/month (Airtel), which is ~4% a year on a Rs 1 lakh account. Orders typed by hand in the Kite app/web are not API orders and need no whitelisting, so the tab's order table can be executed manually.
+- Order cadence at Rs 1 lakh (point-in-time backtests, 2018-2026): rotation = one day a month, about 7 orders (N=10) to 13 (N=20), DP charges of ~Rs 16 per scrip sold cost roughly 0.7-1.2 points a year; SEPA trailing-stop variant = ~9-12 entries and as many exits a year, orders in only 20-40% of weeks, positions held ~70-100 days with a standing GTT stop that is raised by hand; SEPA with the 50-day exit = ~20 round trips a year.
 - Point-in-time check (membership history from the CC0 dataset `aditya-jha/nse-historical-membership`; 121 delisted names had no prices): about 19–25% a year before tax, 35–45% max drawdown, across start years 2018/2021/2023 and two rebalancing implementations. Biased (today's constituents) runs showed 33–59%. A single path; treat as research.
+
+## Minervini-style research (no leverage; results on the point-in-time Nifty 500, same 0.17% cost model)
+Code (not wired into the dashboard): `src/strategies/sepa.py` (trend template, RS rank, 3-window contraction base + volume breakout, index regime), `src/backtest/sepa_backtest.py` (daily sim: risk-% sizing, 7% stop, gap-aware stop fills, optional trailing stop, max positions, 25% position cap, cash only), `rotation_backtest(..., eligible=, regime=)`. Tests: `tests/test_sepa.py`. Fundamentals (EPS/sales growth) are NOT implemented (no data source). Research scripts were run from `/tmp/study` (membership CSV from the CC0 `aditya-jha/nse-historical-membership` dataset plus Yahoo prices for ex-members); re-create them if needed.
+Pre-declared parameters (Minervini defaults): RS rank >= 70, stop 7%, risk 1.25% of equity per trade, 6 positions, regime = Nifty close > 50-day > 200-day (on only ~47% of days since 2018), exits = stop, break-even after +15%, close below the 50-day average.
+
+CAGR before tax (start 2018 / 2021 / 2023) and worst drawdown:
+| System | CAGR | Max drawdown |
+|---|---|---|
+| Nifty 50 price | 10 / 10 / 9% | -38 / -17 / -16% |
+| Rotation N=10 | 24 / 29 / 26% | -50 / -45 / -42% |
+| Rotation N=20 | 23 / 32 / 25% | -46 / -37 / -38% |
+| Rotation N=20 + trend-template filter | 15 / 24 / 16% | -50 / -46 / -46% |
+| Rotation N=20 + regime filter (cash when off) | 8 / 11 / 9% | -27 / -27 / -27% |
+| Rotation N=20 + both | 7 / 10 / 8% | -29 / -27 / -27% |
+| SEPA strict, pre-declared exits | -4 / -3 / 1% | -37 / -29 / -29% (win rate ~24%) |
+| SEPA strict, 25% trailing stop instead of 50-day exit (chosen after seeing results) | 15 / 24 / 31% | -27 / -18 / -19% (win rate ~16-22%) |
+Findings: the technical SEPA system without fundamentals or discretion did not beat plain rotation; the 50-day-average exit cut winners early (avg win ~13%); the trailing-exit variant looks good in-sample but out-of-sample 2014-2017 (never used in design, weaker membership coverage) it returned 5% with the regime filter and 15% without, vs Nifty 14% and rotation 30-33%; about 80% of its gross gains came from 5 trades (INDHOTEL, NCC, OFSS, CDSL, FACT). Regime and trend-template filters on the rotation lowered returns more than they lowered drawdowns. Multiple variants were tried, so the in-sample numbers of the best variant are optimistic.
+Leverage is the missing ingredient in Minervini's contest results; with cash-only trading none of the tested variants approached 50%.
 
 ## Backtester (`Backtester.run(data_feed, start_date=None)`)
 - A signal on a bar's close fills at the **next bar's open**; a BUY whose open is at/below the stop is skipped; signals on the last bar never trade.
@@ -90,7 +109,7 @@ Run `.venv/bin/python start_dashboard.py` (port 8500). The Kite login redirect i
 Tools: `zerodha_get_login_url`, `zerodha_submit_request_token`, `zerodha_get_portfolio_status`, `zerodha_scan_market_opportunities`, `zerodha_execute_scan_trades`, `zerodha_update_trailing_stops`, `zerodha_emergency_square_off`. Each call runs a fresh Python process; mode, capital and max positions go via argv. Live mode requires a valid cached Kite session or aborts. Paper state does not persist between calls. `update_trailing_stops` and `emergency_square_off` default to **live**. After editing `mcp_server/src/index.ts` run `npm run build` there.
 
 ## Tests
-`.venv/bin/python -m pytest -q` (offline: no network, no Kite). Network and Telegram are replaced by monkeypatched `_download_yf_range`, `FakeKite` and `RecordingNotifier`. When fixing a bug, add a regression test next to the existing ones (`test_order_manager_live.py`, `test_runner.py`, `test_historical.py`, `test_backtester_execution.py`, `test_vcp.py`, `test_screener.py`, `test_momentum_rotation.py`, ...).
+`.venv/bin/python -m pytest -q` (offline: no network, no Kite). Network and Telegram are replaced by monkeypatched `_download_yf_range`, `FakeKite` and `RecordingNotifier`. When fixing a bug, add a regression test next to the existing ones (`test_order_manager_live.py`, `test_runner.py`, `test_historical.py`, `test_backtester_execution.py`, `test_vcp.py`, `test_screener.py`, `test_momentum_rotation.py`, `test_sepa.py`, ...).
 
 ## Known limitations
 - No intraday/streaming trading; `src/data/stream.py` is not used by the dashboard.

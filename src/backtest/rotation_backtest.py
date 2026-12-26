@@ -22,6 +22,8 @@ def rotation_backtest(
     cost_per_side: float = COST_PER_SIDE,
     membership: Optional[pd.DataFrame] = None,
     tax_rate: float = 0.20,
+    eligible: Optional[pd.DataFrame] = None,
+    regime: Optional[pd.Series] = None,
 ) -> Dict[str, Any]:
     """
     Month-end signal, fills at the next session's open, daily mark-to-market at the close.
@@ -29,11 +31,17 @@ def rotation_backtest(
     `membership` (optional) has columns symbol, valid_from, valid_to (NaT = still a member); when given, only
     symbols in the index on the signal date are eligible. Without it the universe is whatever is in `feed`,
     which for today's constituents is survivorship-biased.
+    `eligible` (optional bool panel, dates x symbols) further restricts the symbols allowed on each signal date, and
+    `regime` (optional bool Series by date) holds everything in cash on signal dates where it is False.
     Tax is approximate: `tax_rate` of each calendar year's positive gain, no loss carry-forward.
     """
     close, openp, value = build_panels(feed)
     scores = momentum_scores(close)
     idx = close.index
+    if eligible is not None:
+        eligible = eligible.reindex(index=idx, columns=close.columns).fillna(False).astype(bool)
+    if regime is not None:
+        regime = regime.reindex(idx).fillna(False).astype(bool)
     dates = idx[idx >= pd.Timestamp(start_date)]
     if len(dates) < 30:
         return {}
@@ -65,7 +73,11 @@ def rotation_backtest(
         if membership is not None:
             live = membership[(membership.valid_from <= me) & (membership.valid_to.isna() | (membership.valid_to > me))]
             members = set(live.symbol)
-        targets = list(select_targets(close, value, i0, top_n, members, scores).index)
+        if eligible is not None:
+            ok_today = set(eligible.columns[eligible.iloc[i0].to_numpy()])
+            members = ok_today if members is None else members & ok_today
+        regime_on = True if regime is None else bool(regime.iloc[i0])
+        targets = list(select_targets(close, value, i0, top_n, members, scores).index) if regime_on else []
 
         open_row = openp.iloc[i0 + 1]
         prices = {s: float(open_row[s]) for s in set(targets) | set(shares) if pd.notna(open_row.get(s))}
