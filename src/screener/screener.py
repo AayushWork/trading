@@ -89,16 +89,13 @@ class StockScreener:
         from_date = to_date - timedelta(days=lookback_days)
         signals: List[TradeSignal] = []
 
-        for sym in symbols:
-            try:
-                df = self.data_mgr.get_historical_candles(
-                    symbol=sym,
-                    instrument_token=0,
-                    from_date=from_date,
-                    to_date=to_date,
-                    interval="day",
-                )
+        batch_feed = self.data_mgr.get_multi_decade_batch(symbols, from_date, to_date)
 
+        for sym in symbols:
+            if sym not in batch_feed:
+                continue
+            df = batch_feed[sym]
+            try:
                 if df.empty or len(df) < 50:
                     continue
 
@@ -131,7 +128,7 @@ class StockScreener:
                 continue
             df = batch_feed[sym]
             try:
-                if df.empty or len(df) < 150:
+                if df.empty or len(df) < 50:
                     continue
 
                 df_ind = self.strategy.calculate_indicators(df)
