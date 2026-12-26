@@ -38,37 +38,128 @@ st.markdown(
     "Automated daily trading using **Zerodha Kite Connect API & Cloud GTT Stop-Losses** with the **US Investing Champions Playbook (Minervini VCP / Qullamaggie High Tight Flags)**."
 )
 
-# Custom CSS for Large, Prominent Button-Like Navigation Tabs
+# Custom CSS for Large, Prominent Button-Like Navigation Tabs (Equally Distributed Width)
 st.markdown(
     """
     <style>
+    /* Main container for tabs */
+    .stTabs [data-baseweb="tab-list"],
     div[data-baseweb="tab-list"] {
-        gap: 12px;
-        background-color: #0E1117;
-        padding: 10px 14px;
-        border-radius: 12px;
-        border: 1px solid #1F2430;
-        margin-bottom: 1.2rem;
+        display: flex !important;
+        width: 100% !important;
+        gap: 12px !important;
+        background-color: #0E1117 !important;
+        padding: 8px 10px !important;
+        border-radius: 12px !important;
+        border: 1px solid #1F2430 !important;
+        margin-bottom: 1.2rem !important;
     }
-    div[data-baseweb="tab"] {
-        font-size: 1.15rem !important;
-        font-weight: 700 !important;
-        padding: 12px 22px !important;
+    /* Individual tab buttons */
+    .stTabs [data-baseweb="tab"],
+    .stTabs button[data-baseweb="tab"],
+    div[data-baseweb="tab"],
+    button[data-baseweb="tab"] {
+        flex: 1 1 0 !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
+        height: 52px !important;
+        padding: 10px 16px !important;
         border-radius: 10px !important;
         background-color: #1A1F2C !important;
         color: #C2CBD8 !important;
         border: 1px solid #2D3446 !important;
-        transition: all 0.2s ease-in-out;
+        transition: all 0.2s ease-in-out !important;
+        white-space: nowrap !important;
+        cursor: pointer !important;
     }
-    div[data-baseweb="tab"]:hover {
+    /* Hover state */
+    .stTabs [data-baseweb="tab"]:hover,
+    .stTabs button[data-baseweb="tab"]:hover {
         background-color: #2D3446 !important;
         color: #FFFFFF !important;
+        border-color: #3E475E !important;
+        transform: translateY(-1px) !important;
     }
-    div[data-baseweb="tab"][aria-selected="true"] {
+    /* Active selected tab button */
+    .stTabs [data-baseweb="tab"][aria-selected="true"],
+    .stTabs button[data-baseweb="tab"][aria-selected="true"] {
         background-color: #FF5722 !important;
         color: #FFFFFF !important;
         border-color: #FF7043 !important;
-        box-shadow: 0 4px 14px rgba(255, 87, 34, 0.45);
+        box-shadow: 0 4px 16px rgba(255, 87, 34, 0.45) !important;
+    }
+    /* Typography inside tab button */
+    .stTabs [data-baseweb="tab"] p,
+    .stTabs [data-baseweb="tab"] span,
+    .stTabs [data-baseweb="tab"] div,
+    .stTabs button[data-baseweb="tab"] p,
+    .stTabs button[data-baseweb="tab"] span,
+    .stTabs button[data-baseweb="tab"] div {
+        font-size: 1.15rem !important;
+        font-weight: 700 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        color: inherit !important;
+    }
+    /* Hide the default underline and highlight bars */
+    .stTabs [data-baseweb="tab-border"],
+    .stTabs [data-baseweb="tab-highlight"],
+    div[data-baseweb="tab-border"],
+    div[data-baseweb="tab-highlight"] {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
+    /* Blue Watchlist Scan Button */
+    .scan-blue-btn button,
+    div[data-testid="stButton"] button:has(p:contains("Scan")) {
+        background: linear-gradient(135deg, #1976D2 0%, #1565C0 100%) !important;
+        background-color: #1976D2 !important;
+        color: #FFFFFF !important;
+        border: 1px solid #2196F3 !important;
+        font-weight: 700 !important;
+        border-radius: 8px !important;
+        box-shadow: 0 2px 10px rgba(25, 118, 210, 0.35) !important;
+        transition: all 0.2s ease-in-out !important;
+    }
+    .scan-blue-btn button:hover,
+    div[data-testid="stButton"] button:has(p:contains("Scan")):hover {
+        background-color: #2196F3 !important;
+        border-color: #64B5F6 !important;
+        color: #FFFFFF !important;
+        transform: translateY(-1px) !important;
+        box-shadow: 0 4px 14px rgba(33, 150, 243, 0.5) !important;
+    }
+
+    /* Green Buy Action Buttons */
+    .buy-green-btn button,
+    div[data-testid="stButton"] button:has(p:contains("Buy")) {
+        background: linear-gradient(135deg, #00C853 0%, #009624 100%) !important;
+        background-color: #00C853 !important;
+        color: #FFFFFF !important;
+        border: 1px solid #00E676 !important;
+        font-weight: 700 !important;
+        border-radius: 8px !important;
+        box-shadow: 0 2px 10px rgba(0, 200, 83, 0.35) !important;
+        transition: all 0.2s ease-in-out !important;
+    }
+    .buy-green-btn button:hover,
+    div[data-testid="stButton"] button:has(p:contains("Buy")):hover {
+        background-color: #00E676 !important;
+        border-color: #B9F6CA !important;
+        color: #FFFFFF !important;
+        transform: translateY(-1px) !important;
+        box-shadow: 0 4px 14px rgba(0, 230, 118, 0.5) !important;
+    }
+    .buy-green-btn button p, .buy-green-btn button span {
+        color: #FFFFFF !important;
+        font-weight: 700 !important;
+    }
+    .scan-blue-btn button p, .scan-blue-btn button span {
+        color: #FFFFFF !important;
+        font-weight: 700 !important;
     }
     </style>
     """,
@@ -168,8 +259,52 @@ with tab_trading:
         "Manage morning Kite Connect authentication, configure capital allocation, scan watchlists with manual confirmation, and monitor Cloud GTT trailing stops."
     )
 
-    # 1. Execution Mode Selection & Visual Banner
-    st.markdown("#### 1️⃣ Execution Target Mode")
+    # 1. Morning Session Authentication (Placed at the VERY TOP for instant 1-click morning access)
+    st.markdown("#### 1️⃣ Zerodha Kite Connect Morning Authentication")
+    auth_status = agent.initialize_auth()
+    account = agent.get_account_overview()
+    col_auth1, col_auth2 = st.columns([2, 1])
+
+    with col_auth1:
+        if auth_status.get("authenticated"):
+            st.success(f"🟢 **Zerodha Kite Connect Authenticated for Today!** Daily OAuth session is active (Connected: **{account.get('user_name', 'Kite User')}** | User ID: **{account.get('user_id', '')}**).")
+        else:
+            login_url = auth_status.get("login_url", "#")
+            st.warning("⚠️ **Morning Daily Login Required**: Click below to login via official Zerodha portal.")
+            agent.auth_mgr.start_callback_listener(port=5000)
+            st.markdown(
+                f"""
+                <a href="{login_url}" target="_blank">
+                    <button style="background-color:#FF5722; color:white; padding:12px 28px; border:none; border-radius:8px; font-size:1.05rem; font-weight:bold; cursor:pointer;">
+                        🔗 1-Click Login to Zerodha Kite (Official Portal)
+                    </button>
+                </a>
+                <p style="font-size:0.85em; color:#888; margin-top:8px;">
+                    Enter your Zerodha password & OTP directly on Zerodha.com. Our local receiver will automatically catch the token!
+                </p>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    with col_auth2:
+        if not auth_status.get("authenticated"):
+            req_token_input = st.text_input("Or Paste Request Token manually:", placeholder="e.g. 8k3j4n2...")
+            if st.button("Submit Token"):
+                if req_token_input:
+                    res = agent.authenticate_with_request_token(req_token_input.strip())
+                    if res.get("success"):
+                        st.success("✅ Authenticated!")
+                        st.rerun()
+                    else:
+                        st.error(f"❌ Failed: {res.get('error')}")
+        else:
+            if st.button("🔄 Re-verify Auth Token"):
+                st.rerun()
+
+    st.markdown("---")
+
+    # 2. Execution Mode Selection & Visual Banner
+    st.markdown("#### 2️⃣ Execution Target Mode")
     mode_col1, mode_col2 = st.columns([1, 1])
 
     with mode_col1:
@@ -197,8 +332,8 @@ with tab_trading:
 
     st.markdown("---")
 
-    # 2. Dedicated Capital, Sizing & Slot Allocation Settings
-    st.markdown("#### 2️⃣ Capital Sizing & Allocation Control")
+    # 3. Dedicated Capital, Sizing & Slot Allocation Settings
+    st.markdown("#### 3️⃣ Capital Sizing & Allocation Control")
     cap_c1, cap_c2, cap_c3, cap_c4 = st.columns([1.5, 1, 1, 1])
 
     with cap_c1:
@@ -235,8 +370,8 @@ with tab_trading:
 
     st.markdown("---")
 
-    # 3. Live Account Margins & Session Status
-    st.markdown("#### 3️⃣ Account Status & Margins")
+    # 4. Live Account Margins & Session Status
+    st.markdown("#### 4️⃣ Account Status & Margins")
     account = agent.get_account_overview()
 
     acc1, acc2, acc3, acc4 = st.columns(4)
@@ -246,57 +381,16 @@ with tab_trading:
     open_pos_count = len(agent.paper_broker.positions) if agent.mode == "paper" else 0
     acc4.metric("Occupied Slots", f"{open_pos_count} / {trade_max_positions}")
 
-    # Morning Session Authentication (Always visible for clarity & 1-click morning login)
-    st.markdown("##### 🔐 Zerodha Kite Connect Morning Session Status")
-    auth_status = agent.initialize_auth()
-    col_auth1, col_auth2 = st.columns([2, 1])
-
-    with col_auth1:
-        if auth_status.get("authenticated"):
-            st.success("🟢 **Zerodha Kite Connect Authenticated for Today!** Daily OAuth session token is active and valid.")
-        else:
-            login_url = auth_status.get("login_url", "#")
-            st.warning("⚠️ **Morning Daily Login Required**: Click below to login via official Zerodha portal.")
-            agent.auth_mgr.start_callback_listener(port=5000)
-            st.markdown(
-                f"""
-                <a href="{login_url}" target="_blank">
-                    <button style="background-color:#FF5722; color:white; padding:10px 24px; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">
-                        🔗 1-Click Login to Zerodha Kite (Official Portal)
-                    </button>
-                </a>
-                <p style="font-size:0.85em; color:#888; margin-top:8px;">
-                    Enter your Zerodha password & OTP directly on Zerodha.com. Our local receiver will automatically catch the token!
-                </p>
-                """,
-                unsafe_allow_html=True,
-            )
-
-    with col_auth2:
-        if not auth_status.get("authenticated"):
-            req_token_input = st.text_input("Or Paste Request Token manually:", placeholder="e.g. 8k3j4n2...")
-            if st.button("Submit Token"):
-                if req_token_input:
-                    res = agent.authenticate_with_request_token(req_token_input.strip())
-                    if res.get("success"):
-                        st.success("✅ Authenticated!")
-                        st.rerun()
-                    else:
-                        st.error(f"❌ Failed: {res.get('error')}")
-        else:
-            st.caption(f"Connected User ID: **{account.get('user_id', 'Kite User')}**")
-            if st.button("🔄 Re-check Auth Status"):
-                st.rerun()
-
     st.markdown("---")
 
-    # 4. Interactive Watchlist Scan & Candidate Order Approval Workflow
-    st.markdown("#### 4️⃣ Watchlist Scan & Buy Order Confirmation")
+    # 5. Interactive Watchlist Scan & Candidate Order Approval Workflow
+    st.markdown("#### 5️⃣ Watchlist Scan & Buy Order Confirmation")
     st.caption("Step 1: Scan your universe for breakout candidates. Step 2: Review sized orders and approve execution with 1 click.")
 
     scan_btn_col1, scan_btn_col2 = st.columns([1, 3])
     with scan_btn_col1:
-        if st.button("🔍 Run Watchlist Scan", type="primary"):
+        st.markdown('<div class="scan-blue-btn">', unsafe_allow_html=True)
+        if st.button("🔍 Run Watchlist Scan", key="scan_watchlist_btn"):
             with st.spinner(f"Scanning {len(active_default_symbols)} stocks for trade setups..."):
                 signals = agent.screener.scan_and_generate_signals(active_default_symbols)
                 st.session_state.scan_candidates = signals
@@ -304,6 +398,7 @@ with tab_trading:
                     st.success(f"Found {len(signals)} actionable breakout setup(s)!")
                 else:
                     st.info("No actionable breakout triggers met entry criteria right now.")
+        st.markdown('</div>', unsafe_allow_html=True)
 
     # Display Scan Candidates with Individual & Batch Execution Buttons
     candidates = st.session_state.get("scan_candidates", [])
@@ -311,7 +406,8 @@ with tab_trading:
         st.markdown(f"##### 🎯 Actionable Breakout Setups ({len(candidates)} candidates found)")
 
         # Master batch execution button
-        if st.button(f"⚡ 1-Click Buy Top {min(len(candidates), trade_max_positions)} Setups ({agent.mode.upper()})"):
+        st.markdown('<div class="buy-green-btn">', unsafe_allow_html=True)
+        if st.button(f"⚡ 1-Click Buy Top {min(len(candidates), trade_max_positions)} Setups ({agent.mode.upper()})", key="batch_buy_setups_btn"):
             executed = 0
             for sig in candidates[:trade_max_positions]:
                 res = agent.execute_single_signal(sig)
@@ -321,12 +417,28 @@ with tab_trading:
                 st.success(f"🎉 Successfully executed {executed} trade(s) in {agent.mode.upper()} mode!")
                 st.session_state.scan_candidates = []
                 st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
 
-        # Individual candidate action cards
+        # Sleek, compact candidate table header with normalized font sizes
+        hdr1, hdr2, hdr3, hdr4, hdr5, hdr6 = st.columns([1.6, 1.2, 1.2, 1.4, 2.4, 1.2])
+        with hdr1:
+            st.markdown("**Symbol / Ticker**")
+        with hdr2:
+            st.markdown("**Entry (LTP)**")
+        with hdr3:
+            st.markdown("**Cloud GTT SL**")
+        with hdr4:
+            st.markdown("**Sized Order**")
+        with hdr5:
+            st.markdown("**Breakout Pattern**")
+        with hdr6:
+            st.markdown("**Action**")
+        st.markdown("<hr style='margin:4px 0 10px 0; border-color:#2D3446;'/>", unsafe_allow_html=True)
+
+        # Individual candidate action rows
         for idx, sig in enumerate(candidates):
-            card_col1, card_col2, card_col3, card_col4, card_col5 = st.columns([1.5, 1, 1, 1.5, 1.5])
+            card1, card2, card3, card4, card5, card6 = st.columns([1.6, 1.2, 1.2, 1.4, 2.4, 1.2])
 
-            # Calculate position sizing for this candidate
             check = agent.risk_mgr.calculate_position_size(
                 entry_price=sig.entry_price,
                 stop_loss=sig.stop_loss,
@@ -336,35 +448,33 @@ with tab_trading:
             )
             est_cost = check.quantity * sig.entry_price if check.is_allowed else 0.0
 
-            with card_col1:
+            with card1:
                 st.markdown(f"**#{idx+1} {sig.symbol}**")
+            with card2:
+                st.markdown(f"₹{sig.entry_price:,.2f}")
+            with card3:
+                st.markdown(f"<span style='color:#FF5252; font-weight:600;'>₹{sig.stop_loss:,.2f}</span>", unsafe_allow_html=True)
+            with card4:
+                st.markdown(f"**{check.quantity}** shs (₹{est_cost:,.0f})")
+            with card5:
                 st.caption(sig.reason)
-
-            with card_col2:
-                st.metric("Entry (LTP)", f"₹{sig.entry_price:,.2f}")
-
-            with card_col3:
-                st.metric("Cloud GTT SL", f"₹{sig.stop_loss:,.2f}")
-
-            with card_col4:
-                st.metric("Quantity / Cost", f"{check.quantity} shs (₹{est_cost:,.0f})")
-
-            with card_col5:
-                st.write("")
+            with card6:
+                st.markdown('<div class="buy-green-btn">', unsafe_allow_html=True)
                 if st.button(f"🛒 Buy {sig.symbol}", key=f"buy_btn_{sig.symbol}_{idx}"):
                     res = agent.execute_single_signal(sig)
                     if res:
-                        st.success(f"✅ Order Complete: Bought {sig.symbol} x {res['quantity']} shs @ ₹{res['price']:.2f}")
+                        st.success(f"✅ Bought {sig.symbol} x {res['quantity']} shs @ ₹{res['price']:.2f}")
                         st.rerun()
                     else:
-                        st.warning(f"⚠️ Could not execute {sig.symbol} (Check available cash or max open positions).")
+                        st.warning(f"⚠️ Sizing limit reached.")
+                st.markdown('</div>', unsafe_allow_html=True)
 
-            st.markdown("<hr style='margin:4px 0;'/>", unsafe_allow_html=True)
+            st.markdown("<hr style='margin:4px 0; border-color:#1F2430;'/>", unsafe_allow_html=True)
 
     st.markdown("---")
 
-    # 5. Active Open Positions & Trailing Stop Ratchet
-    st.markdown("#### 5️⃣ Active Holdings & Trailing Stop Monitor")
+    # 6. Active Open Positions & Trailing Stop Ratchet
+    st.markdown("#### 6️⃣ Active Holdings & Trailing Stop Monitor")
     pos_action_col1, pos_action_col2 = st.columns([1, 1])
 
     with pos_action_col1:
@@ -403,8 +513,8 @@ with tab_trading:
 
     st.markdown("---")
 
-    # 6. Real-Time Bot Audit Log
-    st.markdown("#### 📜 Bot Activity & Execution Audit Log")
+    # 7. Real-Time Bot Audit Log
+    st.markdown("#### 7️⃣ Bot Activity & Execution Audit Log")
     logs = getattr(agent, "activity_logs", [])
     if logs:
         log_df = pd.DataFrame(logs[::-1])
