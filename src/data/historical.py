@@ -119,21 +119,33 @@ class HistoricalDataManager:
         if not df.empty:
             cached_max = df.index.max()
 
-            # Only query delta if cached data is older than 2 calendar days
+            # Only query delta if cached data is older than 4 calendar days (prevents weekend/holiday rate limit churn)
             days_behind = (req_end.date() - cached_max.date()).days
-            if days_behind >= 2:
-                delta_start = cached_max - timedelta(days=1)
-                delta_df = self._download_yf_range(ticker, clean_sym, delta_start, req_end + timedelta(days=1))
-                if not delta_df.empty:
-                    df = pd.concat([df, delta_df])
-                    df = df.iloc[~df.index.duplicated(keep="last")].sort_index()
-                    if use_cache:
-                        df.to_csv(cache_file)
+            if days_behind >= 4:
+                try:
+                    delta_start = cached_max - timedelta(days=1)
+                    delta_df = self._download_yf_range(ticker, clean_sym, delta_start, req_end + timedelta(days=1))
+                    if not delta_df.empty:
+                        delta_df.index = pd.to_datetime(delta_df.index)
+                        if delta_df.index.tz is not None:
+                            delta_df.index = delta_df.index.tz_localize(None)
+                        combined = pd.concat([df, delta_df])
+                        combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+                        df = combined
+                        if use_cache:
+                            try:
+                                df.to_csv(cache_file)
+                            except Exception:
+                                pass
+                except Exception as e:
+                    logger.debug(f"Delta fetch exception for {clean_sym}: {e}")
 
             # Slice requested range
             sub_df = df[(df.index >= req_start) & (df.index <= req_end)].copy()
             if not sub_df.empty:
+                sub_df = sub_df[~sub_df.index.duplicated(keep="last")].sort_index()
                 return sub_df
+            df = df[~df.index.duplicated(keep="last")].sort_index()
             return df.copy()
 
         # If cache was empty or unusable, download full range
@@ -144,12 +156,18 @@ class HistoricalDataManager:
             logger.warning(f"No data returned for ticker {ticker}. Falling back to mock generator.")
             df = self.generate_mock_ohlcv(clean_sym, from_date, to_date)
 
-        df = df.iloc[~df.index.duplicated(keep="last")].sort_index()
+        df = df[~df.index.duplicated(keep="last")].sort_index()
         if use_cache:
-            df.to_csv(cache_file)
+            try:
+                df.to_csv(cache_file)
+            except Exception:
+                pass
 
         sub_df = df[(df.index >= req_start) & (df.index <= req_end)].copy()
-        return sub_df if not sub_df.empty else df.copy()
+        if not sub_df.empty:
+            sub_df = sub_df[~sub_df.index.duplicated(keep="last")].sort_index()
+            return sub_df
+        return df.copy()
 
     def get_multi_decade_batch(
         self,
@@ -175,14 +193,31 @@ class HistoricalDataManager:
         completed = 0
 
         def _fetch_single(sym: str) -> tuple:
-            df = self.get_multi_decade_data(
-                symbol=sym,
-                from_date=from_date,
-                to_date=to_date,
-                exchange_suffix=exchange_suffix,
-                use_cache=use_cache,
-            )
-            return sym, df
+            try:
+                df = self.get_multi_decade_data(
+                    symbol=sym,
+                    from_date=from_date,
+                    to_date=to_date,
+                    exchange_suffix=exchange_suffix,
+                    use_cache=use_cache,
+                )
+                if not df.empty:
+                    df = df[~df.index.duplicated(keep="last")].sort_index()
+                return sym, df
+            except Exception as e:
+                logger.debug(f"Error fetching data for {sym}: {e}")
+                # Fallback directly to disk cache
+                cache_file = self.cache_dir / f"{sym.replace('.NS', '').strip()}_historical.csv"
+                if cache_file.exists():
+                    try:
+                        cdf = pd.read_csv(cache_file, index_col=0)
+                        cdf.index = pd.to_datetime(cdf.index)
+                        cdf = cdf[~cdf.index.duplicated(keep="last")].sort_index()
+                        sub_cdf = cdf[(cdf.index >= pd.to_datetime(from_date)) & (cdf.index <= pd.to_datetime(to_date))].copy()
+                        return sym, sub_cdf if not sub_cdf.empty else cdf
+                    except Exception:
+                        pass
+                return sym, pd.DataFrame()
 
         raw_results = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, total)) as executor:
@@ -283,15 +318,15 @@ class HistoricalDataManager:
 
         import hashlib
         seed = int(hashlib.md5(symbol.encode("utf-8")).hexdigest()[:8], 16)
-        np.random.seed(seed % (2**32))
-        returns = np.random.normal(0.0005, 0.015, size=n)
+        rng = np.random.RandomState(seed % (2**32))
+        returns = rng.normal(0.0005, 0.015, size=n)
         price_path = initial_price * np.exp(np.cumsum(returns))
 
-        open_prices = price_path * (1 + np.random.normal(0, 0.002, size=n))
+        open_prices = price_path * (1 + rng.normal(0, 0.002, size=n))
         close_prices = price_path
-        high_prices = np.maximum(open_prices, close_prices) * (1 + np.abs(np.random.normal(0, 0.005, size=n)))
-        low_prices = np.minimum(open_prices, close_prices) * (1 - np.abs(np.random.normal(0, 0.005, size=n)))
-        volumes = np.random.randint(100000, 2000000, size=n)
+        high_prices = np.maximum(open_prices, close_prices) * (1 + np.abs(rng.normal(0, 0.005, size=n)))
+        low_prices = np.minimum(open_prices, close_prices) * (1 - np.abs(rng.normal(0, 0.005, size=n)))
+        volumes = rng.randint(100000, 2000000, size=n)
 
         df = pd.DataFrame(
             {
