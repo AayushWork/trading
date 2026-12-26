@@ -222,3 +222,103 @@ def test_execute_rotation_refuses_live_mode():
     agent = make_agent("live")
     with pytest.raises(RuntimeError):
         agent.execute_momentum_rotation({"sells": [], "buys": [], "prices": {}})
+
+
+# ------------------------------------------------------------------ suggest_top_n
+def test_suggest_top_n_prefers_largest_workable_n_and_falls_back_when_budget_is_small():
+    from src.strategies.momentum_rotation import suggest_top_n
+
+    ranked = [f"S{i}" for i in range(20)]
+    cheap = {s: 100.0 for s in ranked}
+    n, rows = suggest_top_n(ranked, cheap, 1_000_000)
+    assert n == 20 and len(rows) == 16 and rows[0]["skipped"] == 0
+
+    mid = {s: 3000.0 for s in ranked}
+    n, rows = suggest_top_n(ranked, mid, 100_000)
+    by_n = {r["n"]: r for r in rows}
+    assert by_n[20]["deployed_pct"] == pytest.approx(60.0)  # 5,000 per slot buys one 3,000 share
+    assert n == 16 and by_n[16]["deployed_pct"] >= 90  # 6,250 per slot buys two shares = 96% invested
+
+    expensive = {s: 50_000.0 for s in ranked}  # nothing is affordable at any N: falls back to the best of a bad lot
+    n, rows = suggest_top_n(ranked, expensive, 100_000)
+    assert all(r["buys"] == 0 for r in rows) and n == 20
+
+
+# ------------------------------------------------------------------ budget, rotation-only holdings, live execution
+from src.execution.rotation_book import load_book, save_book  # noqa: E402
+from tests.fakes import FakeKite, RecordingNotifier  # noqa: E402
+
+
+def make_live_agent(tmp_path, kite, book=None):
+    agent = make_agent("live")
+    agent.order_mgr.notifier = RecordingNotifier()
+    agent.kite_client = kite
+    agent.order_mgr.kite = kite
+    agent.auth_mgr.is_authenticated = lambda: True
+    agent.rotation_book_path = tmp_path / "book.json"
+    agent.log_activity = lambda *a, **k: None
+    agent.data_mgr = StubData(make_feed())
+    if book is not None:
+        save_book({"positions": book, "last_executed": None}, agent.rotation_book_path)
+    return agent
+
+
+def kite_holding(symbol, qty, last):
+    return {"tradingsymbol": symbol, "quantity": qty, "t1_quantity": 0, "average_price": last, "last_price": last}
+
+
+def test_budget_caps_the_cash_the_plan_may_spend():
+    agent = make_agent()
+    agent.log_activity = lambda *a, **k: None
+    agent.data_mgr = StubData(make_feed())
+    scan = agent.scan_momentum_universe(list("ABCDE"))
+    plan = agent.build_rotation_plan(scan, top_n=2, budget=20000.0)
+    assert plan["equity"] == pytest.approx(20000.0)
+    assert sum(q * px for _, q, px in plan["buys"]) <= 20000.0
+
+
+def test_paper_rotation_ignores_positions_it_did_not_open():
+    agent = make_agent()
+    agent.log_activity = lambda *a, **k: None
+    agent.paper_broker.place_buy_order("Z", 10, 100.0, 90.0)  # a normal trailing position from another strategy
+    agent.data_mgr = StubData(make_feed())
+    plan = agent.build_rotation_plan(agent.scan_momentum_universe(list("ABCDE")), top_n=2)
+    assert plan["sells"] == [] and "Z" not in plan["holdings"]
+
+
+def test_live_rotation_only_touches_its_own_positions_and_places_no_gtt(tmp_path):
+    kite = FakeKite(holdings=[kite_holding("Z", 5, 200.0), kite_holding("X", 10, 100.0)], cash=100000.0)
+    agent = make_live_agent(tmp_path, kite, book={"X": 10, "Y": 3})  # Y is in the book but no longer in Kite
+    scan = agent.scan_momentum_universe(list("ABCDE"))
+    plan = agent.build_rotation_plan(scan, top_n=2, budget=50000.0)
+    assert plan["holdings"] == {"X": 10}  # Z was never bought by the rotation, Y is gone from Kite
+    assert plan["sells"] == [("X", 10)]
+    assert plan["cash"] == pytest.approx(49000.0)  # 99% of Kite cash, capped by budget minus holdings
+
+    done = agent.execute_momentum_rotation(plan, confirm_live=True)
+    sides = [(o["tradingsymbol"], o["transaction_type"]) for o in kite.orders]
+    assert sides[0] == ("X", "SELL") and {s for s in sides[1:]} == {("A", "BUY"), ("B", "BUY")}
+    assert all(o["tradingsymbol"] != "Z" for o in kite.orders)
+    assert kite.placed_gtts == []
+    assert len(done) == 3
+    book = load_book(agent.rotation_book_path)
+    assert set(book["positions"]) == {"A", "B"}  # X sold, stale Y dropped, Z never recorded
+    assert book["last_executed"]
+
+
+def test_live_rotation_failed_orders_are_not_recorded(tmp_path):
+    kite = FakeKite(holdings=[kite_holding("X", 10, 100.0)])
+    kite.fail_place_order = True
+    agent = make_live_agent(tmp_path, kite, book={"X": 10})
+    plan = agent.build_rotation_plan(agent.scan_momentum_universe(list("ABCDE")), top_n=2)
+    assert agent.execute_momentum_rotation(plan, confirm_live=True) == []
+    assert load_book(agent.rotation_book_path)["positions"] == {"X": 10}
+
+
+def test_live_rotation_requires_confirmation_and_a_session(tmp_path):
+    agent = make_live_agent(tmp_path, FakeKite())
+    with pytest.raises(RuntimeError):
+        agent.execute_momentum_rotation({"sells": [], "buys": [], "prices": {}})
+    agent.auth_mgr.is_authenticated = lambda: False
+    with pytest.raises(RuntimeError):
+        agent.rotation_snapshot()

@@ -10,11 +10,15 @@ from src.strategies.pattern_breakout import ChampionshipPatternBreakout
 from src.execution.paper_broker import PaperBroker
 from src.execution.order_manager import OrderManager
 from src.screener.screener import StockScreener, DEFAULT_UNIVERSE
+from src.execution.rotation_book import ROTATION_BOOK_PATH, load_book, save_book
 from src.strategies.momentum_rotation import TOP_N, build_panels, plan_rotation, select_targets
 from src.data.historical import HistoricalDataManager
 from src.utils.logger import get_logger
 
 logger = get_logger("execution.runner")
+
+SCAN_DEPTH = 30  # names kept from a rotation scan for display
+LIVE_CASH_BUFFER = 0.99  # market orders can fill above the last close; keep 1% of cash spare
 
 
 class AutonomousTradingAgent:
@@ -60,6 +64,7 @@ class AutonomousTradingAgent:
         self.data_mgr = HistoricalDataManager()
         self.screener = StockScreener(data_manager=self.data_mgr, strategy=self.strategy)
         self.activity_logs: List[Dict[str, Any]] = []
+        self.rotation_book_path = ROTATION_BOOK_PATH
 
     def set_capital(self, amount: float, max_positions: Optional[int] = None, reset_cash: bool = False):
         """Synchronizes capital and sizing across runner, broker, and risk manager."""
@@ -203,28 +208,39 @@ class AutonomousTradingAgent:
     # Monthly 12-1 momentum rotation (see src/strategies/momentum_rotation.py)
     # ------------------------------------------------------------------
     def _rotation_state(self):
-        """(holdings {symbol: shares}, cash, last-known prices) for the active mode."""
+        """(rotation holdings {symbol: shares}, account cash, last-known prices of those holdings) for the active mode."""
         if self.mode == "live":
             if not (self.kite_client and self.auth_mgr.is_authenticated()):
                 raise RuntimeError("Live mode requires an authenticated Kite session.")
-            held = self.order_mgr.fetch_live_holdings()
-            cash = float(self.kite_client.margins(segment="equity").get("net", 0.0))
-            return (
-                {s: int(h["quantity"]) for s, h in held.items()},
-                cash,
-                {s: float(h["last_price"] or h["average_price"]) for s, h in held.items()},
-            )
-        positions = {s: p for s, p in self.paper_broker.positions.items() if p.position_type == "LONG"}
+            owned = self.order_mgr.fetch_live_holdings()
+            book = load_book(self.rotation_book_path)["positions"]
+            mine = {s: min(q, owned[s]["quantity"]) for s, q in book.items() if s in owned}
+            cash = float(self.kite_client.margins(segment="equity").get("net", 0.0)) * LIVE_CASH_BUFFER
+            prices = {s: float(owned[s]["last_price"] or owned[s]["average_price"]) for s in mine}
+            return mine, cash, prices
+        # Paper rotation positions are the ones opened without a trailing stop (see execute_momentum_rotation).
+        mine = {s: p for s, p in self.paper_broker.positions.items() if p.position_type == "LONG" and not p.trailing_enabled}
         return (
-            {s: int(p.quantity) for s, p in positions.items()},
+            {s: int(p.quantity) for s, p in mine.items()},
             float(self.paper_broker.cash),
-            {s: float(p.current_price) for s, p in positions.items()},
+            {s: float(p.current_price) for s, p in mine.items()},
         )
 
-    def plan_momentum_rotation(self, symbols: Optional[List[str]] = None, top_n: int = TOP_N) -> Dict[str, Any]:
+    def rotation_snapshot(self) -> Dict[str, Any]:
+        """Rotation holdings, spendable cash and last rebalance date for the balance panel."""
+        holdings, cash, prices = self._rotation_state()
+        last = load_book(self.rotation_book_path)["last_executed"] if self.mode == "live" else None
+        return {
+            "holdings": holdings,
+            "cash": cash,
+            "holdings_value": sum(q * prices.get(s, 0.0) for s, q in holdings.items()),
+            "last_executed": last,
+        }
+
+    def scan_momentum_universe(self, symbols: Optional[List[str]] = None, depth: int = SCAN_DEPTH) -> Dict[str, Any]:
         """
-        Ranks `symbols` (default: Nifty 500) by 12-1 momentum as of the latest completed bar and returns the sells and
-        buys needed to hold the top `top_n`. Places no orders. Run it on the last trading day of the month.
+        Ranks `symbols` (default: Nifty 500) by 12-1 momentum as of the latest completed bar. Returns the top `depth`
+        names best first plus last closes for every symbol. Places no orders.
         """
         symbols = symbols or StockScreener.get_nifty_500_symbols()
         to = datetime.now()
@@ -234,21 +250,50 @@ class AutonomousTradingAgent:
             raise RuntimeError("No price data available for the rotation universe.")
         close, _, value = build_panels(feed)
         i = len(close) - 1
-        ranked = select_targets(close, value, i, top_n)
+        return {
+            "as_of": close.index[i],
+            "ranked": select_targets(close, value, i, depth),
+            "prices": {s: float(close[s].dropna().iloc[-1]) for s in close.columns if close[s].notna().any()},
+        }
+
+    def build_rotation_plan(self, scan: Dict[str, Any], top_n: int = TOP_N, budget: Optional[float] = None) -> Dict[str, Any]:
+        """
+        Sells and buys needed to hold the top `top_n` of `scan`. `budget` caps the total capital the rotation may use
+        (its current holdings plus spendable cash); None uses all spendable cash. Places no orders.
+        """
         holdings, cash, held_prices = self._rotation_state()
-        prices = {**held_prices, **{s: float(close[s].dropna().iloc[-1]) for s in close.columns if close[s].notna().any()}}
-        plan = plan_rotation(list(ranked.index), holdings, prices, cash, top_n)
-        plan.update(as_of=close.index[i], ranked=ranked, holdings=holdings, prices=prices, cash=cash, top_n=top_n)
-        self.log_activity(
-            f"Rotation plan as of {close.index[i].date()}: {len(plan['sells'])} sells, {len(plan['buys'])} buys, "
-            f"{len(plan['skipped'])} skipped"
+        prices = {**held_prices, **scan["prices"]}
+        if budget is not None:
+            held_value = sum(q * prices.get(s, 0.0) for s, q in holdings.items())
+            cash = max(0.0, min(cash, budget - held_value))
+        targets = list(scan["ranked"].index[:top_n])
+        plan = plan_rotation(targets, holdings, prices, cash, top_n)
+        plan.update(
+            as_of=scan["as_of"], ranked=scan["ranked"].iloc[:top_n], holdings=holdings, prices=prices,
+            cash=cash, top_n=top_n, budget=budget,
         )
         return plan
 
-    def execute_momentum_rotation(self, plan: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Executes a plan from `plan_momentum_rotation` on the paper broker (sells first). Live orders are not placed."""
+    def plan_momentum_rotation(
+        self, symbols: Optional[List[str]] = None, top_n: int = TOP_N, budget: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """Scan plus plan in one call. Run it on the last trading day of the month."""
+        plan = self.build_rotation_plan(self.scan_momentum_universe(symbols), top_n, budget)
+        self.log_activity(
+            f"Rotation plan as of {pd.Timestamp(plan['as_of']).date()}: {len(plan['sells'])} sells, "
+            f"{len(plan['buys'])} buys, {len(plan['skipped'])} skipped"
+        )
+        return plan
+
+    def execute_momentum_rotation(self, plan: Dict[str, Any], confirm_live: bool = False) -> List[Dict[str, Any]]:
+        """
+        Executes a plan from `build_rotation_plan`, sells first. Paper: simulated fills at the plan prices.
+        Live: real CNC market orders, only when `confirm_live=True`.
+        """
         if self.mode == "live":
-            raise RuntimeError("Rotation execution is paper-only; place live orders manually from the plan.")
+            if not confirm_live:
+                raise RuntimeError("Live rotation orders need explicit confirmation (confirm_live=True).")
+            return self._execute_rotation_live(plan)
         done: List[Dict[str, Any]] = []
         for sym, _qty in plan["sells"]:
             order = self.paper_broker.place_sell_order(sym, price=plan["prices"][sym], reason="Rotation exit")
@@ -261,6 +306,30 @@ class AutonomousTradingAgent:
             else:
                 self.log_activity(f"Rotation buy {sym} rejected: {order.reason}", level="WARNING")
         self.log_activity(f"Rotation executed on paper: {len(done)} orders")
+        return done
+
+    def _execute_rotation_live(self, plan: Dict[str, Any]) -> List[Dict[str, Any]]:
+        if not (self.kite_client and self.auth_mgr.is_authenticated()):
+            raise RuntimeError("Live mode requires an authenticated Kite session.")
+        positions = dict(plan["holdings"])  # reconciled with Kite, so stale book entries are dropped
+        done: List[Dict[str, Any]] = []
+        for sym, qty in plan["sells"]:
+            self.order_mgr.cancel_live_gtts(sym)
+            order = self.order_mgr.place_market_order(sym, "SELL", qty, plan["prices"][sym])
+            if order:
+                positions.pop(sym, None)
+                done.append({"symbol": sym, "action": "SELL", "quantity": qty, "price": plan["prices"][sym], "order_id": order.get("order_id")})
+            else:
+                self.log_activity(f"Rotation LIVE sell {sym} failed", level="ERROR")
+        for sym, qty, px in plan["buys"]:
+            order = self.order_mgr.place_market_order(sym, "BUY", qty, px)
+            if order:
+                positions[sym] = positions.get(sym, 0) + qty
+                done.append({"symbol": sym, "action": "BUY", "quantity": qty, "price": px, "order_id": order.get("order_id")})
+            else:
+                self.log_activity(f"Rotation LIVE buy {sym} failed", level="ERROR")
+        save_book({"positions": positions, "last_executed": datetime.now().date().isoformat()}, self.rotation_book_path)
+        self.log_activity(f"Rotation LIVE: {len(done)} of {len(plan['sells']) + len(plan['buys'])} orders placed")
         return done
 
     def refresh_circuit_breaker(self) -> None:

@@ -88,3 +88,37 @@ def plan_rotation(
         buys.append((s, qty, px))
         free_cash -= qty * px
     return {"sells": sells, "buys": buys, "skipped": skipped, "slot_value": slot, "equity": equity}
+
+
+MIN_N = 5  # fewer than this was much more volatile in the point-in-time sweep (3 stocks: -64% drawdown)
+MIN_DEPLOYED = 0.90  # share of the budget that must end up invested for a suggestion to count as workable
+
+
+def suggest_top_n(
+    ranked: List[str], prices: Dict[str, float], budget: float, max_n: int = TOP_N
+) -> Tuple[int, List[Dict[str, float]]]:
+    """
+    Largest N in [MIN_N, max_n] for which a fresh `budget` can buy every one of the top-N names (at least one share
+    each) and invest at least MIN_DEPLOYED of it. Larger N is preferred because in the point-in-time sweep returns
+    were similar from 5 stocks upward while drawdowns shrank as N grew. If no N qualifies, the N that invests the
+    most is returned. Also returns one row per N for display.
+    """
+    rows = []
+    for n in range(max_n, MIN_N - 1, -1):
+        plan = plan_rotation(ranked[:n], {}, prices, budget, n)
+        deployed = sum(q * px for _, q, px in plan["buys"])
+        rows.append(
+            {
+                "n": n,
+                "slot_value": plan["slot_value"],
+                "buys": len(plan["buys"]),
+                "skipped": len(plan["skipped"]),
+                "deployed_pct": 100.0 * deployed / budget if budget > 0 else 0.0,
+            }
+        )
+    for r in rows:  # rows run from large N to small N
+        if r["skipped"] == 0 and r["deployed_pct"] >= MIN_DEPLOYED * 100:
+            return int(r["n"]), rows
+    best = max(rows, key=lambda r: (r["deployed_pct"], r["n"]))
+    return int(best["n"]), rows
+

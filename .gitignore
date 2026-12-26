@@ -58,3 +58,6 @@ backtest_results/
 node_modules/
 mcp_server/node_modules/
 mcp_server/build/
+
+# Momentum rotation live-position record
+.rotation_book.json

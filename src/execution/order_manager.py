@@ -276,6 +276,10 @@ class OrderManager:
             self.notifier.send_message(f"❌ <b>[ORDER FAILED]</b> {symbol}: {e}", level="ERROR")
             return None
 
+    def place_market_order(self, symbol: str, side: str, quantity: int, price: float) -> Optional[Dict[str, Any]]:
+        """Live CNC market order without a stop-loss GTT (used by the momentum rotation)."""
+        return self._place_live_order(symbol=symbol, transaction_type=side, quantity=quantity, price=price)
+
     # ------------------------------------------------------------------ GTT management
     def _active_gtt(self, symbol: str) -> Optional[Dict[str, Any]]:
         for g in self.kite.get_gtts() or []:

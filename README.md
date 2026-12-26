@@ -55,7 +55,7 @@ flowchart TD
 - **Core Strategy Framework:**
   - Pluggable strategy interface. Strategies: `ChampionshipPatternBreakout` (VCP breakout), `RelativeStrengthMomentum`, `EMAMomentumBreakout` (20/50/200 EMA, RSI, ATR stop), `FnODirectionalMomentum` (index futures, long/short). See the in-app Guide tab for exact rules.
 - **Monthly Momentum Rotation (dashboard tab):**
-  - Ranks the Nifty 500 by 12-1 month return, holds the top N (default 20) with no stops, and produces the sell/buy plan to run on the last trading day of the month. Paper execution only; live orders are placed manually from the plan. Its backtest on today's constituents is survivorship-biased: a point-in-time check suggests roughly 19–25% a year before tax with 35–45% drawdowns, not the higher headline figure.
+  - Ranks the Nifty 500 by 12-1 month return and holds the top N (5–20, suggested from your capital), with no stops. Run it once a month on the last trading day. The tab shows your balance, lets you set the capital for the strategy, lists the orders and executes them: paper simulation, or real CNC market orders in live mode after an explicit confirmation (only the positions the rotation bought itself are ever sold; they are recorded in `.rotation_book.json`). A point-in-time backtest suggests roughly 19–25% a year before tax with 35–45% drawdowns; runs on today's constituents are survivorship-biased and look much better.
 - **Event-Driven Backtester:**
   - Signals fill at the next bar's open. Results are net of Zerodha charges and per-financial-year STCG/LTCG tax; metrics: Win Rate, Profit Factor, CAGR, Max Drawdown, Sharpe.
 - **Observability & Alerts:**

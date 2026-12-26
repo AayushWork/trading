@@ -15,6 +15,7 @@ from src.strategies.adaptive_meta import AdaptiveChampionEngine, MarketRegime
 from src.risk.risk_manager import RiskManager
 from src.backtest.backtester import Backtester
 from src.backtest.rotation_backtest import rotation_backtest
+from src.strategies.momentum_rotation import TOP_N, suggest_top_n
 from src.screener.screener import (
     StockScreener,
     DEFAULT_UNIVERSE,
@@ -1082,67 +1083,178 @@ with tab_backtest:
 with tab_rotation:
     st.subheader("🔁 Monthly 12-1 Momentum Rotation")
     st.markdown(
-        "Ranks liquid Nifty 500 stocks by return from 12 months ago to 1 month ago and holds the top N. "
-        "Run the plan on the **last trading day of the month**; stocks that fall out of the top N are sold and open slots are "
-        "filled from the ranking. Held names that stay in the top N are not touched. No stop-losses: exits are rank-based."
+        "Ranks liquid Nifty 500 stocks by return from 12 months ago to 1 month ago and holds the top N, equal money in each. "
+        "Run it **once a month, on the last trading day**. Nothing is needed in between: there are no stop-losses and no daily "
+        "monitoring. Stocks that fall out of the top N are sold at the next monthly run and open slots are refilled; stocks that "
+        "stay in the top N are left alone."
     )
-    rot_c1, rot_c2 = st.columns(2)
-    rot_top_n = rot_c1.slider("Stocks to hold (top N)", 10, 30, 20, step=5)
-    rot_c2.caption(
-        f"Universe: {len(StockScreener.get_nifty_500_symbols())} current Nifty 500 constituents, "
-        f"minimum median daily traded value ₹5 crore."
-    )
+    with st.expander("Why no stop-loss, and what to expect"):
+        st.markdown(
+            "- Stops were tested on the point-in-time universe (15–30% below entry, slot kept in cash until the next monthly run). "
+            "They lowered returns by about 1–6 points a year and did **not** reliably reduce the worst drawdown, because the big "
+            "losses come from the whole market falling at once. So the strategy is run without stops.\n"
+            "- The price you accept: expect drawdowns of about 35–45% at some point, and individual stocks can fall a lot between "
+            "monthly runs.\n"
+            "- Realistic range from the point-in-time backtests: roughly 19–25% a year before tax. Backtests on today's constituents "
+            "look much better but are survivorship-biased.\n"
+            "- Live orders are real CNC market orders. The rotation only manages positions it bought itself (recorded in "
+            "`.rotation_book.json`); your other Zerodha holdings are never sold."
+        )
 
-    if st.button("🧮 Compute Rotation Plan", type="primary"):
+    # ---- 1. Balance & capital -------------------------------------------------
+    st.markdown("#### 1️⃣ Balance & capital for this strategy")
+    rot_snap, rot_snap_err = None, None
+    try:
+        rot_snap = agent.rotation_snapshot()
+    except Exception as e:
+        rot_snap_err = str(e)
+    if rot_snap_err:
+        st.warning(f"Could not read the {agent.mode} account: {rot_snap_err}")
+    held_value = rot_snap["holdings_value"] if rot_snap else 0.0
+    spend_cash = rot_snap["cash"] if rot_snap else 0.0
+    b1, b2, b3, b4 = st.columns(4)
+    b1.metric("Mode", agent.mode.upper())
+    b2.metric("Spendable cash", f"₹{spend_cash:,.0f}")
+    b3.metric("Rotation holdings", f"₹{held_value:,.0f}", f"{len(rot_snap['holdings']) if rot_snap else 0} stocks", delta_color="off")
+    b4.metric("Last monthly run", (rot_snap or {}).get("last_executed") or "—")
+
+    if "rot_budget" not in st.session_state:
+        st.session_state["rot_budget"] = float(round(spend_cash + held_value, -2)) or 100000.0
+    rot_budget = st.number_input(
+        "Capital to use for this strategy (₹)",
+        min_value=0.0,
+        step=10000.0,
+        key="rot_budget",
+        help="Total money the rotation may hold: its current stocks plus new buys. It never uses more than your spendable cash.",
+    )
+    if agent.mode == "paper":
+        has_paper_positions = bool(agent.paper_broker.positions)
+        if st.button("💾 Set paper balance to this amount", disabled=has_paper_positions):
+            agent.set_capital(rot_budget, reset_cash=True)
+            st.rerun()
+        if has_paper_positions:
+            st.caption("The paper balance can only be reset while the paper account has no open positions.")
+    elif rot_snap and rot_budget > spend_cash + held_value:
+        st.warning("This is more than your spendable cash plus rotation holdings, so only the available cash will be used.")
+    else:
+        st.caption("In live mode the balance comes from Zerodha; the amount above only limits how much this strategy may use.")
+
+    last_result = st.session_state.get("rotation_result")
+    if last_result:
+        placed, planned = last_result["placed"], last_result["planned"]
+        (st.success if placed == planned else st.warning)(f"Last run: {placed} of {planned} orders placed ({last_result['mode'].upper()}).")
+        st.dataframe(pd.DataFrame(last_result["orders"]), use_container_width=True)
+
+    # ---- 2. Scan ----------------------------------------------------------------
+    st.markdown("#### 2️⃣ Scan the Nifty 500")
+    if st.button("🔍 Scan Nifty 500 for momentum leaders", type="primary"):
         with st.spinner("Ranking the universe on 12-1 momentum..."):
             try:
-                st.session_state["rotation_plan"] = agent.plan_momentum_rotation(top_n=rot_top_n)
+                new_scan = agent.scan_momentum_universe()
+                st.session_state["rotation_scan"] = new_scan
+                st.session_state.pop("rotation_result", None)
+                st.session_state["rot_n"] = suggest_top_n(list(new_scan["ranked"].index), new_scan["prices"], rot_budget)[0]
+                st.rerun()
             except Exception as e:
-                st.session_state.pop("rotation_plan", None)
-                st.error(f"Could not build the plan: {e}")
+                st.session_state.pop("rotation_scan", None)
+                st.error(f"Scan failed: {e}")
 
-    plan = st.session_state.get("rotation_plan")
-    if plan:
-        st.caption(
-            f"Signal as of the latest completed bar: **{pd.Timestamp(plan['as_of']).date()}** | mode: {agent.mode.upper()} | "
-            f"equity ₹{plan['equity']:,.0f} | slot value ₹{plan['slot_value']:,.0f}"
-        )
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Sells", len(plan["sells"]))
-        m2.metric("Buys", len(plan["buys"]))
-        m3.metric("Skipped", len(plan["skipped"]))
+    scan = st.session_state.get("rotation_scan")
+    if scan:
+        ranked_names = list(scan["ranked"].index)
+        st.caption(f"Signal as of the latest completed bar: **{pd.Timestamp(scan['as_of']).date()}** · top {len(ranked_names)} of the liquid Nifty 500 by 12-1 return.")
 
-        ranked_rows = [
-            {
-                "Rank": n + 1,
-                "Symbol": sym,
-                "12-1 Return": f"{score * 100:.1f}%",
-                "Last Close (₹)": round(plan["prices"].get(sym, float("nan")), 2),
-                "Action": "HOLD" if plan["holdings"].get(sym, 0) > 0 else "BUY",
-            }
-            for n, (sym, score) in enumerate(plan["ranked"].items())
-        ]
-        st.markdown("### Target Portfolio")
-        st.dataframe(pd.DataFrame(ranked_rows), use_container_width=True)
-
-        if plan["sells"]:
-            st.markdown("### Sell (dropped out of the top N)")
+        # ---- 3. How many stocks ------------------------------------------------
+        st.markdown("#### 3️⃣ How many stocks to buy")
+        suggested, size_rows = suggest_top_n(ranked_names, scan["prices"], rot_budget)
+        sug_row = next(r for r in size_rows if r["n"] == suggested)
+        if sug_row["skipped"] == 0 and sug_row["deployed_pct"] >= 90:
+            st.info(
+                f"Suggested: **{suggested} stocks** (₹{sug_row['slot_value']:,.0f} each). It is the largest number where every pick "
+                f"is affordable and {sug_row['deployed_pct']:.0f}% of the capital gets invested. Returns were similar from 5 stocks "
+                f"upward in the backtests, but drawdowns were smaller with more stocks."
+            )
+        else:
+            st.warning(
+                f"₹{rot_budget:,.0f} is small for these picks: even the best choice ({suggested} stocks) leaves "
+                f"{sug_row['skipped']} unaffordable and invests {sug_row['deployed_pct']:.0f}%. Raise the capital for a cleaner fit."
+            )
+        with st.expander("Affordability by number of stocks"):
             st.dataframe(
-                pd.DataFrame(
-                    [{"Symbol": s, "Quantity": q, "Last Close (₹)": round(plan["prices"].get(s, 0.0), 2)} for s, q in plan["sells"]]
-                ),
+                pd.DataFrame(size_rows).rename(
+                    columns={"n": "Stocks", "slot_value": "Per stock (₹)", "buys": "Affordable", "skipped": "Unaffordable", "deployed_pct": "Invested %"}
+                ).round(1),
                 use_container_width=True,
             )
-        if plan["skipped"]:
-            st.markdown("### Skipped")
-            st.dataframe(pd.DataFrame(plan["skipped"], columns=["Symbol", "Reason"]), use_container_width=True)
+        st.session_state.setdefault("rot_n", suggested)
+        rot_n = st.slider("Stocks to hold", 5, 20, key="rot_n")
 
-        if agent.mode == "live":
-            st.info("Live rotation orders are not placed by the dashboard. Use this plan to place orders manually.")
-        elif st.button("📝 Execute Plan on Paper Account"):
-            done = agent.execute_momentum_rotation(plan)
-            st.success(f"Executed {len(done)} paper orders at the last close.")
-            st.session_state.pop("rotation_plan", None)
+        # ---- 4. Plan -----------------------------------------------------------
+        st.markdown("#### 4️⃣ Orders to place")
+        plan = None
+        try:
+            plan = agent.build_rotation_plan(scan, rot_n, rot_budget)
+        except Exception as e:
+            st.error(f"Could not build the plan: {e}")
+        if plan:
+            buy_map = {s: (q, px) for s, q, px in plan["buys"]}
+            skip_map = dict(plan["skipped"])
+            rows = []
+            for n_, (sym, score) in enumerate(plan["ranked"].items()):
+                if plan["holdings"].get(sym, 0) > 0:
+                    action, qty, cost = "HOLD", plan["holdings"][sym], None
+                elif sym in buy_map:
+                    action, qty, cost = "BUY", buy_map[sym][0], buy_map[sym][0] * buy_map[sym][1]
+                else:
+                    action, qty, cost = f"SKIP ({skip_map.get(sym, '')})", 0, None
+                rows.append(
+                    {
+                        "Rank": n_ + 1, "Symbol": sym, "12-1 Return": f"{score * 100:.1f}%",
+                        "Last Close (₹)": round(plan["prices"].get(sym, float("nan")), 2),
+                        "Action": action, "Qty": qty, "Est. Cost (₹)": None if cost is None else round(cost),
+                    }
+                )
+            st.dataframe(pd.DataFrame(rows), use_container_width=True)
+            if plan["sells"]:
+                st.markdown("**Sell (dropped out of the top N)**")
+                st.dataframe(
+                    pd.DataFrame(
+                        [{"Symbol": s, "Qty": q, "Last Close (₹)": round(plan["prices"].get(s, 0.0), 2), "Est. Proceeds (₹)": round(q * plan["prices"].get(s, 0.0))} for s, q in plan["sells"]]
+                    ),
+                    use_container_width=True,
+                )
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Sells", len(plan["sells"]))
+            m2.metric("Buys", len(plan["buys"]))
+            m3.metric("Skipped", len(plan["skipped"]))
+            m4.metric("Est. buy cost", f"₹{sum(q * px for _, q, px in plan['buys']):,.0f}")
+            st.caption("Quantities use the last close; real fills differ slightly. Sale proceeds are assumed usable for the buys.")
+
+            # ---- 5. Execute ----------------------------------------------------
+            st.markdown("#### 5️⃣ Execute")
+            n_orders = len(plan["sells"]) + len(plan["buys"])
+            if n_orders == 0:
+                st.info("Nothing to do: the portfolio already matches the ranking.")
+            elif agent.mode == "paper":
+                if st.button(f"📝 Execute {n_orders} orders on the paper account"):
+                    done = agent.execute_momentum_rotation(plan)
+                    st.session_state["rotation_result"] = {"placed": len(done), "planned": n_orders, "orders": done, "mode": "paper"}
+                    st.session_state.pop("rotation_scan", None)
+                    st.rerun()
+            else:
+                st.warning(
+                    "🟢 **LIVE**: this sends real CNC market orders to Zerodha (sells first, then buys), with no stop-loss. "
+                    "Place them during market hours (09:15–15:30 IST). If Zerodha answers 'No IPs configured for this app', register this machine's public IP in the Kite developer console first. Re-run the scan afterwards to confirm the holdings."
+                )
+                live_ok = st.checkbox("I understand these are real orders on my Zerodha account.", key="rot_live_ok")
+                if st.button(f"🚀 Place {n_orders} LIVE orders", disabled=not live_ok):
+                    try:
+                        done = agent.execute_momentum_rotation(plan, confirm_live=True)
+                        st.session_state["rotation_result"] = {"placed": len(done), "planned": n_orders, "orders": done, "mode": "live"}
+                        st.session_state.pop("rotation_scan", None)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Live execution failed: {e}")
 
     st.markdown("---")
     st.markdown("### Backtest")
@@ -1161,7 +1273,7 @@ with tab_rotation:
                 StockScreener.get_nifty_500_symbols(), datetime(rot_start_year - 2, 1, 1), datetime.now()
             )
             feed = {s: d for s, d in feed.items() if not d.empty}
-            res = rotation_backtest(feed, pd.Timestamp(f"{rot_start_year}-01-01"), top_n=rot_top_n, capital=rot_capital)
+            res = rotation_backtest(feed, pd.Timestamp(f"{rot_start_year}-01-01"), top_n=st.session_state.get("rot_n", TOP_N), capital=rot_capital)
         if res:
             r1, r2, r3, r4 = st.columns(4)
             r1.metric("CAGR (pre-tax, after costs)", f"{res['cagr_pct']:.1f}%")
@@ -1199,8 +1311,9 @@ with tab_guide:
         - **FnO Trend:** 13/34/100 EMA long and short signals on index spot data (^NSEI, ^NSEBANK); the backtest assumes 3× leverage.
 
         ### 🔁 Monthly Momentum Rotation (own tab)
-        Cross-sectional 12-1 momentum, no chart patterns. On the last trading day of the month rank the Nifty 500 by return from 12 months ago to 1 month ago (the latest month is skipped). Only stocks with median daily traded value above ₹5 crore (60 sessions) qualify. Hold the top N (default 20), equal slot value. Names that stay in the top N are left alone, dropped names are sold, open slots are filled. **No stop-losses; exits are rank-based.**
-        Execution is paper-only; for live, place the orders manually from the plan. Backtests on today's constituents are survivorship-biased. A point-in-time check put the realistic range at roughly 19–25% a year before tax with 35–45% drawdowns (single historical path, delisted losers missing, so treat it as an upper estimate).
+        Cross-sectional 12-1 momentum, no chart patterns. **Run once a month, on the last trading day; nothing is needed in between.** The tab shows your balance and a capital amount for the strategy, scans the Nifty 500 by return from 12 months ago to 1 month ago (latest month skipped; median daily traded value must exceed ₹5 crore), suggests how many stocks to hold (5–20, the largest count that your capital can fully buy), lists the exact orders, and executes them (paper simulation, or real CNC market orders in live mode after a confirmation tick).
+        Names that stay in the top N are left alone, dropped names are sold, open slots are filled. **No stop-losses:** stops of 15–30% were tested and lowered returns without reliably cutting drawdowns. Live mode only manages positions the rotation itself bought (recorded in `.rotation_book.json`); other holdings are never sold.
+        Backtests on today's constituents are survivorship-biased. A point-in-time check put the realistic range at roughly 19–25% a year before tax with 35–45% drawdowns (single historical path, delisted losers missing, so treat it as an upper estimate).
 
         ### ⏱️ How trades are simulated
         - Signals are computed on a bar's close and **filled at the next bar's open** (a gap through the stop skips the entry).
