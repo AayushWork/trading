@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Dashboard & Bot Launcher with Automatic Port Cleanup.
-Ensures ports 8500-8510 and 5000 are freed before launch and released on exit.
+Dashboard launcher with port cleanup.
+Frees ports 8500 (dashboard) and 5000 (Kite callback) of this project's own stale processes
+before launch and on exit. Unrelated processes on those ports are never killed.
 """
 
 import sys
@@ -16,7 +17,7 @@ WORKSPACE_DIR = Path(__file__).resolve().parent
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8500
 
-    print(f"🧹 Scanning and cleaning up stale ports (8500-8510, 5000)...")
+    print("🧹 Cleaning up stale dashboard processes on ports 8500 and 5000...")
     freed = cleanup_ports()
     if freed:
         print(f"✅ Freed occupied port(s): {freed}")

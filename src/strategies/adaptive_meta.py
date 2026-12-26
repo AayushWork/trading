@@ -15,17 +15,16 @@ class MarketRegime:
     BULL_EXPANSION = "🟢 BULL EXPANSION (Risk-On / High Momentum)"
     NEUTRAL_CONSOLIDATION = "🟡 RANGE-BOUND (Pullback Bounces Only)"
     BEAR_CORRECTION = "🔴 DEFENSIVE CORRECTION (Preserve Cash)"
+    UNKNOWN = "⚪ UNKNOWN (No index data)"
 
 
 class AdaptiveChampionEngine(BaseStrategy):
     """
-    Institutional Dynamic Adaptive Meta-Engine.
-    Automatically measures broad market sentiment, index moving average alignment, 
-    and relative strength breadth to dynamically select the optimal champion setup:
-    
-    1. In Bull Regimes -> Unleashes High-Alpha RS Momentum & VCP Breakouts.
-    2. In Choppy Regimes -> Focuses exclusively on High-Alpha 20 EMA Pullback Bounces.
-    3. In Bear Regimes -> Avoids false breakouts, tightens stops, and preserves capital in cash.
+    Combines RelativeStrengthMomentum and ChampionshipPatternBreakout.
+
+    A bar's signal is the RS signal if there is one, otherwise the VCP signal. The
+    engine does NOT gate signals by market regime; `classify_market_sentiment` is an
+    informational index-trend score used by the UI only.
     """
 
     def __init__(self, params: Optional[Dict[str, Any]] = None):
@@ -43,15 +42,15 @@ class AdaptiveChampionEngine(BaseStrategy):
     @staticmethod
     def classify_market_sentiment(market_df: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
         """
-        Dynamically calculates broad market regime score (0-100) from price action.
-        Uses 20, 50, and 200 EMA alignment, RSI, and 3-month momentum.
+        Index trend score (0-100) from the 20/50/200 EMA alignment of `market_df["close"]`.
+        Returns regime UNKNOWN (score None) when fewer than 50 bars are supplied.
         """
         if market_df is None or len(market_df) < 50:
             return {
-                "regime": MarketRegime.BULL_EXPANSION,
-                "score": 85,
-                "strategy_recommendation": "🚀 High-Alpha Relative Strength Momentum",
-                "details": "Healthy institutional momentum environment. Stage 2 trend intact.",
+                "regime": MarketRegime.UNKNOWN,
+                "score": None,
+                "strategy_recommendation": "No index data available",
+                "details": "Index history is missing or shorter than 50 bars.",
             }
 
         close = market_df["close"].iloc[-1]
@@ -71,11 +70,11 @@ class AdaptiveChampionEngine(BaseStrategy):
 
         if score >= 75:
             regime = MarketRegime.BULL_EXPANSION
-            rec = "🚀 High-Alpha Relative Strength Momentum (Target 40-50%+ CAGR)"
+            rec = "🚀 Trend strategies (RS Momentum / VCP breakouts)"
             details = "Broad market in strong Stage 2 uptrend. Aggressive momentum trading active."
         elif score >= 50:
             regime = MarketRegime.NEUTRAL_CONSOLIDATION
-            rec = "🎯 High-Alpha 20 EMA Pullback Bounces (Selective Quality)"
+            rec = "🎯 Selective: pullback entries only"
             details = "Market consolidating sideways. False breakout filter active; buying only strong pullbacks."
         else:
             regime = MarketRegime.BEAR_CORRECTION
@@ -95,12 +94,12 @@ class AdaptiveChampionEngine(BaseStrategy):
         return df
 
     def generate_signal(self, df: pd.DataFrame, symbol: str) -> Optional[TradeSignal]:
-        # Primary check: High-Alpha Relative Strength (highest statistical CAGR & lowest drawdown)
+        # Primary check: relative-strength pullback
         rs_sig = self.rs_strat.generate_signal(df, symbol)
         if rs_sig:
             return rs_sig
 
-        # Secondary check: High-probability VCP breakout in strong Stage 2 leaders
+        # Secondary check: VCP breakout
         vcp_sig = self.vcp_strat.generate_signal(df, symbol)
         if vcp_sig:
             return vcp_sig
@@ -108,12 +107,11 @@ class AdaptiveChampionEngine(BaseStrategy):
         return None
 
     def generate_signals_vectorized(self, df: pd.DataFrame, symbol: str) -> Dict[Any, TradeSignal]:
-        # Combines the superior RS trend-surfing with Stage 2 pivot breakouts
+        # RS signals take precedence over VCP signals on the same bar
         rs_signals = self.rs_strat.generate_signals_vectorized(df, symbol)
         vcp_signals = self.vcp_strat.generate_signals_vectorized(df, symbol)
 
         combined = {}
-        # Prioritize RS signals for highest CAGR and low drawdown
         combined.update(vcp_signals)
         combined.update(rs_signals)
         return combined

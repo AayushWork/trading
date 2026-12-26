@@ -15,6 +15,24 @@ class TradeCheckResult:
     reason: str = ""
 
 
+TRAIL_ACTIVATION_GAIN = 0.10  # start trailing once price is 10% above entry
+TRAIL_BUFFER = 0.08  # stop sits 8% below the highest price seen
+
+
+def compute_trailing_stop(
+    entry_price: float,
+    last_price: float,
+    current_stop: float = 0.0,
+    activation_gain: float = TRAIL_ACTIVATION_GAIN,
+    trail_buffer: float = TRAIL_BUFFER,
+) -> Optional[float]:
+    """Returns a higher stop for a long position, or None if the stop must not move (ratchet only)."""
+    if entry_price <= 0 or last_price <= entry_price * (1.0 + activation_gain):
+        return None
+    new_stop = round(last_price * (1.0 - trail_buffer), 2)
+    return new_stop if new_stop > current_stop else None
+
+
 class RiskManager:
     """Enforces mathematical position sizing, per-trade risk limits, and circuit breakers with dynamic compounding."""
 

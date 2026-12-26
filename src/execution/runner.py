@@ -1,15 +1,16 @@
 from typing import Dict, Any, List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta
 import pandas as pd
 
 from config.config import config, RiskConfig
 from src.auth.session import KiteAuthManager
-from src.risk.risk_manager import RiskManager
+from src.risk.risk_manager import RiskManager, compute_trailing_stop
 from src.strategies.base import BaseStrategy, SignalType
 from src.strategies.pattern_breakout import ChampionshipPatternBreakout
 from src.execution.paper_broker import PaperBroker
 from src.execution.order_manager import OrderManager
 from src.screener.screener import StockScreener, DEFAULT_UNIVERSE
+from src.strategies.momentum_rotation import TOP_N, build_panels, plan_rotation, select_targets
 from src.data.historical import HistoricalDataManager
 from src.utils.logger import get_logger
 
@@ -106,10 +107,12 @@ class AutonomousTradingAgent:
             return {"authenticated": False, "reason": "Missing API Key in .env"}
 
         try:
+            already_authenticated = self.kite_client is not None and self.auth_mgr.is_authenticated()
             self.kite_client = self.auth_mgr.initialize_client()
             if self.auth_mgr.is_authenticated():
                 self.order_mgr.kite = self.kite_client
-                self.log_activity("Authenticated with Zerodha Kite Connect successfully.")
+                if not already_authenticated:
+                    self.log_activity("Authenticated with Zerodha Kite Connect successfully.")
                 return {"authenticated": True, "token": self.auth_mgr.access_token}
             else:
                 login_url = self.auth_mgr.get_login_url()
@@ -136,12 +139,15 @@ class AutonomousTradingAgent:
                 margins = self.kite_client.margins(segment="equity")
                 profile = self.kite_client.profile()
                 net_cash = float(margins.get("net", 0.0))
+                holdings_value = sum(
+                    h["quantity"] * h["last_price"] for h in self.order_mgr.fetch_live_holdings().values()
+                )
                 return {
                     "mode": "LIVE (Zerodha Real Capital)",
                     "user_id": profile.get("user_id", "Kite User"),
                     "user_name": profile.get("user_name", "Kite Trader"),
                     "available_cash": net_cash,
-                    "portfolio_value": net_cash,
+                    "portfolio_value": net_cash + holdings_value,
                     "status": "Connected to Kite API",
                 }
             except Exception as e:
@@ -160,14 +166,12 @@ class AutonomousTradingAgent:
     def scan_and_execute(self, symbols: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """
         All-in-One Autonomous Routine:
-        1. Automatically ratchets upward trailing stop-losses on Zerodha Cloud for all active holdings.
-        2. Checks available capital slots.
-        3. Scans for fresh breakout signals and executes new entries.
+        1. Ratchets upward trailing stop-losses for all active holdings and refreshes the daily-loss circuit breaker.
+        2. Scans for fresh breakout signals (ranked strongest first).
+        3. Executes entries until the slot limit or the circuit breaker stops them.
         """
-        # Step 1: Automatically update and ratchet GTT trailing stops on existing positions
         self.update_positions_and_stops()
 
-        # Step 2: Scan for fresh breakout opportunities
         symbols = symbols or DEFAULT_UNIVERSE
         self.log_activity(f"Starting market scan across {len(symbols)} symbols...")
 
@@ -181,7 +185,7 @@ class AutonomousTradingAgent:
         for sig in signals:
             self.log_activity(f"Found Breakout Signal: {sig.symbol} | Entry: ₹{sig.entry_price:.2f} | SL: ₹{sig.stop_loss:.2f}")
             order = self.order_mgr.execute_signal(sig)
-            if order:
+            if order and order.get("status") in ("COMPLETE", "SUBMITTED"):
                 executed_trades.append(
                     {
                         "symbol": sig.symbol,
@@ -195,37 +199,116 @@ class AutonomousTradingAgent:
 
         return executed_trades
 
-    def update_positions_and_stops(self) -> List[Dict[str, Any]]:
-        """Updates current LTP of open positions and applies trailing stops."""
-        positions = self.order_mgr.get_open_positions()
-        if not positions:
-            return []
+    # ------------------------------------------------------------------
+    # Monthly 12-1 momentum rotation (see src/strategies/momentum_rotation.py)
+    # ------------------------------------------------------------------
+    def _rotation_state(self):
+        """(holdings {symbol: shares}, cash, last-known prices) for the active mode."""
+        if self.mode == "live":
+            if not (self.kite_client and self.auth_mgr.is_authenticated()):
+                raise RuntimeError("Live mode requires an authenticated Kite session.")
+            held = self.order_mgr.fetch_live_holdings()
+            cash = float(self.kite_client.margins(segment="equity").get("net", 0.0))
+            return (
+                {s: int(h["quantity"]) for s, h in held.items()},
+                cash,
+                {s: float(h["last_price"] or h["average_price"]) for s, h in held.items()},
+            )
+        positions = {s: p for s, p in self.paper_broker.positions.items() if p.position_type == "LONG"}
+        return (
+            {s: int(p.quantity) for s, p in positions.items()},
+            float(self.paper_broker.cash),
+            {s: float(p.current_price) for s, p in positions.items()},
+        )
 
-        updated = []
-        if self.mode == "live" and self.kite_client:
+    def plan_momentum_rotation(self, symbols: Optional[List[str]] = None, top_n: int = TOP_N) -> Dict[str, Any]:
+        """
+        Ranks `symbols` (default: Nifty 500) by 12-1 momentum as of the latest completed bar and returns the sells and
+        buys needed to hold the top `top_n`. Places no orders. Run it on the last trading day of the month.
+        """
+        symbols = symbols or StockScreener.get_nifty_500_symbols()
+        to = datetime.now()
+        feed = self.data_mgr.get_multi_decade_batch(symbols, to - timedelta(days=500), to)
+        feed = {s: d for s, d in feed.items() if not d.empty}
+        if not feed:
+            raise RuntimeError("No price data available for the rotation universe.")
+        close, _, value = build_panels(feed)
+        i = len(close) - 1
+        ranked = select_targets(close, value, i, top_n)
+        holdings, cash, held_prices = self._rotation_state()
+        prices = {**held_prices, **{s: float(close[s].dropna().iloc[-1]) for s in close.columns if close[s].notna().any()}}
+        plan = plan_rotation(list(ranked.index), holdings, prices, cash, top_n)
+        plan.update(as_of=close.index[i], ranked=ranked, holdings=holdings, prices=prices, cash=cash, top_n=top_n)
+        self.log_activity(
+            f"Rotation plan as of {close.index[i].date()}: {len(plan['sells'])} sells, {len(plan['buys'])} buys, "
+            f"{len(plan['skipped'])} skipped"
+        )
+        return plan
+
+    def execute_momentum_rotation(self, plan: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Executes a plan from `plan_momentum_rotation` on the paper broker (sells first). Live orders are not placed."""
+        if self.mode == "live":
+            raise RuntimeError("Rotation execution is paper-only; place live orders manually from the plan.")
+        done: List[Dict[str, Any]] = []
+        for sym, _qty in plan["sells"]:
+            order = self.paper_broker.place_sell_order(sym, price=plan["prices"][sym], reason="Rotation exit")
+            if order:
+                done.append({"symbol": sym, "action": "SELL", "quantity": order.quantity, "price": order.price})
+        for sym, qty, px in plan["buys"]:
+            order = self.paper_broker.place_buy_order(sym, qty, px, stop_loss=0.0, trailing_enabled=False)
+            if order.status == "COMPLETE":
+                done.append({"symbol": sym, "action": "BUY", "quantity": order.quantity, "price": order.price})
+            else:
+                self.log_activity(f"Rotation buy {sym} rejected: {order.reason}", level="WARNING")
+        self.log_activity(f"Rotation executed on paper: {len(done)} orders")
+        return done
+
+    def refresh_circuit_breaker(self) -> None:
+        """Feeds today's realized + unrealized P&L into the risk manager's daily-loss circuit breaker."""
+        realized = 0.0
+        unrealized = 0.0
+        if self.mode == "live":
+            if not self.kite_client:
+                return
             try:
-                live_positions = self.kite_client.positions().get("net", [])
-                for lp in live_positions:
-                    qty = int(lp.get("quantity", 0))
-                    if qty > 0:
-                        sym = lp.get("tradingsymbol")
-                        ltp = float(lp.get("last_price", lp.get("buy_price", 0.0)))
-                        buy_price = float(lp.get("buy_price", ltp))
-                        # Trailing stop rule: ratchet to 8% below LTP once stock gains > 10%
-                        if ltp > buy_price * 1.10:
-                            new_sl = round(ltp * 0.92, 2)
-                            self.order_mgr.modify_live_gtt_stop_loss(sym, new_sl, ltp, qty)
-                        updated.append(
-                            {
-                                "symbol": sym,
-                                "quantity": qty,
-                                "entry_price": buy_price,
-                                "current_price": ltp,
-                                "pnl": float(lp.get("pnl", 0.0)),
-                            }
-                        )
+                for p in self.kite_client.positions().get("net", []):
+                    realized += float(p.get("realised", 0.0))
+                    unrealized += float(p.get("unrealised", 0.0))
             except Exception as e:
-                self.log_activity(f"Error updating live positions: {e}", level="WARNING")
+                self.log_activity(f"Could not read live P&L for circuit breaker: {e}", level="WARNING")
+                return
+        else:
+            today = datetime.now().date()
+            realized = sum(
+                o.pnl - o.charges
+                for o in self.paper_broker.order_history
+                if o.transaction_type in ("SELL", "COVER") and o.timestamp.date() == today
+            )
+            unrealized = self.paper_broker.unrealized_pnl
+        self.risk_mgr.update_pnl(realized, unrealized)
+
+    def update_positions_and_stops(self) -> List[Dict[str, Any]]:
+        """Updates current LTP of open positions, ratchets trailing stops, and refreshes the circuit breaker."""
+        updated: List[Dict[str, Any]] = []
+        if self.mode == "live":
+            if not self.kite_client:
+                return updated
+            for sym, h in self.order_mgr.get_open_positions().items():
+                ltp = h["last_price"] or h["average_price"]
+                new_sl = compute_trailing_stop(h["average_price"], ltp)
+                raised = bool(new_sl) and self.order_mgr.modify_live_gtt_stop_loss(sym, new_sl, ltp, h["quantity"])
+                if raised:
+                    self.log_activity(f"Trailing stop raised for {sym} to ₹{new_sl:.2f}")
+                updated.append(
+                    {
+                        "symbol": sym,
+                        "quantity": h["quantity"],
+                        "entry_price": h["average_price"],
+                        "current_price": ltp,
+                        "stop_raised": raised,
+                        "pnl": round((ltp - h["average_price"]) * h["quantity"], 2),
+                    }
+                )
         else:
             for sym, pos in list(self.paper_broker.positions.items()):
                 df = self.data_mgr.get_historical_candles(sym, instrument_token=0, from_date=datetime.now() - pd.Timedelta(days=10), to_date=datetime.now())
@@ -243,29 +326,66 @@ class AutonomousTradingAgent:
                             "return_pct": round(pos.return_pct, 2),
                         }
                     )
+        self.refresh_circuit_breaker()
         return updated
 
+    def get_position_rows(self) -> List[Dict[str, Any]]:
+        """Open positions normalised for display, identical shape in paper and live mode."""
+        rows: List[Dict[str, Any]] = []
+        if self.mode == "live":
+            for sym, h in self.order_mgr.get_open_positions().items():
+                ltp = h["last_price"] or h["average_price"]
+                entry = h["average_price"]
+                rows.append(
+                    {
+                        "symbol": sym,
+                        "quantity": h["quantity"],
+                        "entry_price": entry,
+                        "current_price": ltp,
+                        "stop_loss": None,  # lives on Zerodha as a GTT trigger
+                        "pnl": (ltp - entry) * h["quantity"],
+                        "return_pct": ((ltp - entry) / entry * 100.0) if entry else 0.0,
+                    }
+                )
+        else:
+            for p in self.paper_broker.positions.values():
+                rows.append(
+                    {
+                        "symbol": p.symbol,
+                        "quantity": p.quantity,
+                        "entry_price": p.entry_price,
+                        "current_price": p.current_price,
+                        "stop_loss": p.stop_loss,
+                        "pnl": p.unrealized_pnl,
+                        "return_pct": p.return_pct,
+                    }
+                )
+        return rows
+
     def emergency_square_off_all(self) -> int:
-        """Closes all active open positions immediately."""
+        """Closes all active open positions immediately and cancels their GTT stops. Returns positions closed."""
         closed_count = 0
-        if self.mode == "live" and self.kite_client:
+        if self.mode == "live":
+            if not self.kite_client:
+                self.log_activity("Live square-off impossible: Kite is not authenticated.", level="ERROR")
+                return 0
             try:
-                positions = self.kite_client.positions().get("net", [])
-                for pos in positions:
-                    qty = int(pos.get("quantity", 0))
-                    if qty > 0:
-                        self.kite_client.place_order(
-                            variety=self.kite_client.VARIETY_REGULAR,
-                            exchange=pos.get("exchange", "NSE"),
-                            tradingsymbol=pos.get("tradingsymbol"),
-                            transaction_type=self.kite_client.TRANSACTION_TYPE_SELL,
-                            quantity=qty,
-                            product=pos.get("product", "CNC"),
-                            order_type=self.kite_client.ORDER_TYPE_MARKET,
-                        )
-                        closed_count += 1
+                holdings = self.order_mgr.fetch_live_holdings()
             except Exception as e:
-                self.log_activity(f"Live square-off error: {e}", level="ERROR")
+                self.log_activity(f"Live square-off error: could not read holdings: {e}", level="ERROR")
+                return 0
+            for sym, h in holdings.items():
+                self.order_mgr.cancel_live_gtts(sym)
+                order = self.order_mgr._place_live_order(
+                    symbol=sym,
+                    transaction_type="SELL",
+                    quantity=h["quantity"],
+                    price=h["last_price"],
+                    exchange=h["exchange"],
+                    product=h["product"],
+                )
+                if order:
+                    closed_count += 1
         else:
             for sym in list(self.paper_broker.positions.keys()):
                 self.paper_broker.place_sell_order(sym, reason="Emergency Manual Square-Off")

@@ -11,14 +11,14 @@ logger = get_logger("strategy.ema_momentum")
 
 class EMAMomentumBreakout(BaseStrategy):
     """
-    Enhanced Multi-Decade Momentum & Trend-Riding Strategy
+    EMA trend-continuation strategy (long only).
     Rules:
     - Long Regime: Close > 200 EMA & 20 EMA > 50 EMA
     - Momentum Trigger: Close crosses above 20 EMA with RSI in [50, 75]
-    - Initial Stop Loss: Entry - (ATR_multiplier * ATR)
+    - Initial Stop Loss: Entry - (atr_multiplier_sl * ATR)
     - Exit Mode:
-        - "trailing" (Default / Trend-Riding): Ride multi-month trends until close drops below 50 EMA or 20 EMA
-        - "fixed_target": Exit at fixed Reward:Risk ratio
+        - "trailing" (default): exit when close crosses below the 50 EMA
+        - "fixed_target": additionally sell at entry + reward_risk_ratio * risk
     """
 
     def __init__(self, params: Optional[Dict[str, Any]] = None):

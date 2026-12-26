@@ -34,6 +34,24 @@ LIQUID_ETFS = [
 DEFAULT_UNIVERSE = NIFTY_500_MOMENTUM_GROWTH + NIFTY_50_BLUECHIPS + LIQUID_ETFS
 
 
+def _wilder_rsi(close: pd.Series, period: int = 14) -> float:
+    delta = close.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
+    g, l = float(gain.iloc[-1]), float(loss.iloc[-1])
+    if l == 0:
+        return 100.0 if g > 0 else 50.0
+    return 100.0 - 100.0 / (1.0 + g / l)
+
+
+def _wilder_atr(df: pd.DataFrame, period: int = 14) -> float:
+    prev_close = df["close"].shift(1)
+    tr = pd.concat(
+        [df["high"] - df["low"], (df["high"] - prev_close).abs(), (df["low"] - prev_close).abs()], axis=1
+    ).max(axis=1)
+    return float(tr.ewm(alpha=1 / period, adjust=False).mean().iloc[-1])
+
+
 class StockScreener:
     """Scans and ranks market universe for high-probability setups."""
 
@@ -103,10 +121,15 @@ class StockScreener:
                 signal = self.strategy.generate_signal(df_ind, sym)
 
                 if signal and signal.signal_type == SignalType.BUY:
+                    close = df["close"].astype(float)
+                    rank_score = float(close.iloc[-1] / close.iloc[-64] - 1.0) if len(close) > 63 else 0.0
+                    signal.metadata = {**(signal.metadata or {}), "rank_score": rank_score}
                     signals.append(signal)
             except Exception as e:
                 logger.debug(f"Error evaluating signals for {sym}: {e}")
 
+        # Strongest 3-month momentum first, so slot-limited execution buys the best setups.
+        signals.sort(key=lambda s: s.metadata.get("rank_score", 0.0), reverse=True)
         return signals
 
     def scan_universe(
@@ -132,14 +155,15 @@ class StockScreener:
                     continue
 
                 df_ind = self.strategy.calculate_indicators(df)
-                latest = df_ind.iloc[-1]
 
-                close = float(latest["close"])
-                ema_20 = float(latest["ema_20"]) if "ema_20" in latest else (float(latest["ema_21"]) if "ema_21" in latest else close)
-                ema_50 = float(latest["ema_50"]) if "ema_50" in latest else (float(latest["ema_34"]) if "ema_34" in latest else close)
-                ema_200 = float(latest["ema_200"]) if "ema_200" in latest else (float(latest["ema_100"]) if "ema_100" in latest else close)
-                rsi = float(latest["rsi"]) if "rsi" in latest else 55.0
-                atr = float(latest["atr"]) if "atr" in latest else (float(latest["atr_20"]) if "atr_20" in latest else (0.02 * close))
+                # Display metrics are computed here from price so they are identical for every strategy.
+                close_s = df["close"].astype(float)
+                close = float(close_s.iloc[-1])
+                ema_20 = float(close_s.ewm(span=20, adjust=False).mean().iloc[-1])
+                ema_50 = float(close_s.ewm(span=50, adjust=False).mean().iloc[-1])
+                ema_200 = float(close_s.ewm(span=200, adjust=False).mean().iloc[-1])
+                rsi = _wilder_rsi(close_s)
+                atr = _wilder_atr(df)
 
                 signal = self.strategy.generate_signal(df_ind, sym)
 
@@ -154,7 +178,7 @@ class StockScreener:
                     target = round(close + (3.0 * atr), 2)
                     action = "Watch for 20 EMA Bounce"
                 elif close > ema_200 and close < ema_20 and close >= ema_50:
-                    status = "🟠 PULLBACK IN UPTREND"
+                    status = "🟠 PULLBACK (Above 50 EMA)"
                     sl = round(close - (1.5 * atr), 2)
                     target = round(close + (3.0 * atr), 2)
                     action = "Near 50 EMA Support"

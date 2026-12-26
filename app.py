@@ -14,6 +14,7 @@ from src.strategies.pattern_breakout import ChampionshipPatternBreakout
 from src.strategies.adaptive_meta import AdaptiveChampionEngine, MarketRegime
 from src.risk.risk_manager import RiskManager
 from src.backtest.backtester import Backtester
+from src.backtest.rotation_backtest import rotation_backtest
 from src.screener.screener import (
     StockScreener,
     DEFAULT_UNIVERSE,
@@ -22,7 +23,7 @@ from src.screener.screener import (
     LIQUID_ETFS,
 )
 from src.execution.runner import AutonomousTradingAgent
-from src.utils.port_cleaner import register_exit_cleanup
+from src.utils.port_cleaner import register_exit_cleanup, CALLBACK_PORT
 
 register_exit_cleanup()
 
@@ -36,7 +37,7 @@ st.set_page_config(
 
 st.title("⚡ Zerodha Algo Trading Terminal & Tax-Adjusted Research Lab")
 st.markdown(
-    "Automated daily trading using **Zerodha Kite Connect API & Cloud GTT Stop-Losses** with the **US Investing Champions Playbook (Minervini VCP / Qullamaggie High Tight Flags)**."
+    "Daily-bar swing trading on **Zerodha Kite Connect** with Cloud GTT stop-losses, plus a backtest lab with Zerodha charges and Indian capital gains tax. Backtests are simulations, not forecasts."
 )
 
 # Custom CSS for Large, Prominent Button-Like Navigation Tabs (Equally Distributed Width)
@@ -238,10 +239,10 @@ st.sidebar.header("🎯 Strategy & Market Universe")
 selected_strat_name = st.sidebar.selectbox(
     "Active Strategy Engine",
     [
-        "🚀 High-Alpha Relative Strength Momentum (Target 40-50%+ CAGR - Top Ranked)",
-        "👑 US Investing Champions: Minervini VCP & Stage 2 Breakout (25-35%+ CAGR)",
+        "🚀 Relative Strength Momentum (20 EMA reclaim)",
+        "👑 Minervini-style VCP Breakout",
         "⚡ Nifty/BankNifty 2-Way FnO Trend (Long & Short)",
-        "🛡️ Conservative Swing Breakout (Low Drawdown)",
+        "📈 EMA Trend Continuation (20/50/200 EMA)",
     ],
     index=0,
 )
@@ -249,7 +250,7 @@ selected_strat_name = st.sidebar.selectbox(
 universe_preset = st.sidebar.selectbox(
     "Default Market Basket",
     [
-        "🌐 Complete Nifty 500 Index (All 500 Official Stocks - Zero Bias)",
+        "🌐 Complete Nifty 500 Index (current constituents)",
         "🚀 Nifty 500 High-Growth Multibaggers (Trent, Dixon, Polycab, Titan...)",
         "📊 Liquid Sectoral & Index ETFs (NIFTYBEES, JUNIORBEES...)",
         "🏆 Nifty 50 Mega-Cap Bluechips (Reliance, TCS, HDFC...)",
@@ -273,14 +274,15 @@ st.sidebar.markdown("---")
 st.sidebar.subheader("🏛️ Statutory Charges & Taxes")
 stcg_tax_rate = st.sidebar.number_input("Equity STCG Tax Rate (%)", min_value=0.0, max_value=40.0, value=20.0, step=1.0) / 100.0
 fno_tax_rate = st.sidebar.number_input("FnO Income Tax Rate (%)", min_value=0.0, max_value=40.0, value=30.0, step=1.0) / 100.0
+st.sidebar.caption("Equity holdings over 12 months are taxed as LTCG: 12.5% above ₹1.25 lakh per financial year.")
 
 st.sidebar.markdown("---")
-st.sidebar.caption("⚡ Pinned strictly to `http://localhost:8500`")
+st.sidebar.caption("Dashboard port: `http://localhost:8500` (see `.streamlit/config.toml`)")
 
 # Initialize Strategy Object
 if "Minervini" in selected_strat_name:
     strategy = ChampionshipPatternBreakout()
-elif "High-Alpha" in selected_strat_name:
+elif "Relative Strength" in selected_strat_name:
     strategy = RelativeStrengthMomentum()
 elif "FnO" in selected_strat_name:
     strategy = FnODirectionalMomentum()
@@ -288,6 +290,24 @@ else:
     strategy = EMAMomentumBreakout()
 
 data_mgr = HistoricalDataManager()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_index_history() -> pd.DataFrame:
+    """Nifty 50 daily bars for the trend banner; empty frame if unavailable."""
+    try:
+        return HistoricalDataManager().get_multi_decade_data("^NSEI", datetime.now() - timedelta(days=600), datetime.now())
+    except Exception:
+        return pd.DataFrame()
+
+
+def load_position_rows():
+    """(rows, error) for open positions; live-mode API failures are returned instead of raised."""
+    try:
+        return st.session_state.agent.get_position_rows(), None
+    except Exception as e:
+        return [], str(e)
+
 
 # Initialize Global Agent in Session State
 if "agent" not in st.session_state:
@@ -304,12 +324,13 @@ agent.strategy = strategy
 # ------------------------------------------------------------------------------
 # Primary Navigation Tabs
 # ------------------------------------------------------------------------------
-tab_trading, tab_screener, tab_matrix, tab_backtest, tab_guide = st.tabs(
+tab_trading, tab_screener, tab_matrix, tab_backtest, tab_rotation, tab_guide = st.tabs(
     [
         "⚡ Zerodha Trading Terminal",
         "📡 Live Setup Screener",
         "📊 Multi-Period Horizon Matrix",
         "🔍 Custom Backtest Lab",
+        "🔁 Momentum Rotation",
         "📘 Championship Guide",
     ]
 )
@@ -323,23 +344,24 @@ with tab_trading:
         "Manage morning Kite Connect authentication, configure capital allocation, scan watchlists with manual confirmation, and monitor Cloud GTT trailing stops."
     )
 
-    # 0. Live Broad Market Sentiment & Dynamic Regime Radar
-    regime_info = AdaptiveChampionEngine.classify_market_sentiment()
+    # 0. Market trend from the Nifty 50 index (^NSEI) — informational only, it does not gate signals
+    regime_info = AdaptiveChampionEngine.classify_market_sentiment(load_index_history())
+    score_text = f"{regime_info['score']}/100" if regime_info["score"] is not None else "n/a"
     st.markdown(
         f"""
         <div style="background-color: #121824; border: 1px solid #1E293B; border-left: 5px solid #00E676; border-radius: 10px; padding: 12px 18px; margin-bottom: 1.2rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                 <div>
-                    <span style="font-size: 0.85rem; color: #94A3B8; text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px;">🌐 Automated Market Sentiment Radar</span>
-                    <div style="font-size: 1.15rem; font-weight: 700; color: #FFFFFF; margin-top: 2px;">{regime_info['regime']} (Score: {regime_info['score']}/100)</div>
+                    <span style="font-size: 0.85rem; color: #94A3B8; text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px;">🌐 Nifty 50 Trend (20/50/200 EMA)</span>
+                    <div style="font-size: 1.15rem; font-weight: 700; color: #FFFFFF; margin-top: 2px;">{regime_info['regime']} (Score: {score_text})</div>
                 </div>
                 <div style="text-align: right;">
-                    <span style="font-size: 0.85rem; color: #94A3B8; font-weight: 600;">Recommended Engine for Today:</span>
+                    <span style="font-size: 0.85rem; color: #94A3B8; font-weight: 600;">Suggested approach:</span>
                     <div style="font-size: 1.05rem; font-weight: 700; color: #00E676;">{regime_info['strategy_recommendation']}</div>
                 </div>
             </div>
             <div style="font-size: 0.88rem; color: #C2CBD8; margin-top: 6px;">
-                💡 <b>Dynamic Intelligence:</b> {regime_info['details']}
+                💡 {regime_info['details']}
             </div>
         </div>
         """,
@@ -358,7 +380,9 @@ with tab_trading:
         else:
             login_url = auth_status.get("login_url", "#")
             st.warning("⚠️ **Morning Daily Login Required**: Click below to login via official Zerodha portal.")
-            agent.auth_mgr.start_callback_listener(port=5000)
+            listener = st.session_state.get("callback_listener")
+            if listener is None or not listener.is_alive():
+                st.session_state.callback_listener = agent.auth_mgr.start_callback_listener(port=CALLBACK_PORT)
             st.markdown(
                 f"""
                 <a href="{login_url}" target="_blank">
@@ -465,8 +489,11 @@ with tab_trading:
     acc1.metric("Trading Mode", agent.mode.upper())
     acc2.metric("Available Cash", f"₹{account['available_cash']:,.2f}")
     acc3.metric("Portfolio Value", f"₹{account['portfolio_value']:,.2f}")
-    open_pos_count = len(agent.paper_broker.positions) if agent.mode == "paper" else 0
+    section4_rows, section4_error = load_position_rows()
+    open_pos_count = len(section4_rows)
     acc4.metric("Occupied Slots", f"{open_pos_count} / {trade_max_positions}")
+    if section4_error:
+        st.warning(f"Could not read live holdings from Zerodha: {section4_error}")
 
     st.markdown("---")
 
@@ -513,9 +540,9 @@ with tab_trading:
         with hdr1:
             st.markdown("<div class='table-hdr'>Symbol / Ticker</div>", unsafe_allow_html=True)
         with hdr2:
-            st.markdown("<div class='table-hdr'>Entry (LTP)</div>", unsafe_allow_html=True)
+            st.markdown("<div class='table-hdr'>Signal Close</div>", unsafe_allow_html=True)
         with hdr3:
-            st.markdown("<div class='table-hdr'>Cloud GTT SL</div>", unsafe_allow_html=True)
+            st.markdown(f"<div class='table-hdr'>{'Cloud GTT SL' if agent.mode == 'live' else 'Stop-Loss'}</div>", unsafe_allow_html=True)
         with hdr4:
             st.markdown("<div class='table-hdr'>Sized Order</div>", unsafe_allow_html=True)
         with hdr5:
@@ -532,7 +559,7 @@ with tab_trading:
                 entry_price=sig.entry_price,
                 stop_loss=sig.stop_loss,
                 target_price=sig.target_price,
-                current_open_positions=len(agent.paper_broker.positions) if agent.mode == "paper" else 0,
+                current_open_positions=open_pos_count,
                 available_cash=account["available_cash"],
             )
             est_cost = check.quantity * sig.entry_price if check.is_allowed else 0.0
@@ -582,19 +609,21 @@ with tab_trading:
                 st.warning(f"🚨 Square-Off Complete: Closed {closed} positions.")
                 st.rerun()
 
-    open_positions = agent.paper_broker.positions if agent.mode == "paper" else {}
-    if open_positions:
+    position_rows, position_error = load_position_rows()
+    if position_error:
+        st.error(f"Could not read live holdings from Zerodha: {position_error}")
+    elif position_rows:
         pos_data = [
             {
-                "Symbol": p.symbol,
-                "Quantity": p.quantity,
-                "Entry Price": f"₹{p.entry_price:,.2f}",
-                "Current Price": f"₹{p.current_price:,.2f}",
-                "Trailing SL": f"₹{p.stop_loss:,.2f}",
-                "Unrealized P&L (₹)": f"₹{p.unrealized_pnl:+,.2f}",
-                "Return (%)": f"{p.return_pct:+.2f}%",
+                "Symbol": r["symbol"],
+                "Quantity": r["quantity"],
+                "Entry Price": f"₹{r['entry_price']:,.2f}",
+                "Current Price": f"₹{r['current_price']:,.2f}",
+                "Trailing SL": f"₹{r['stop_loss']:,.2f}" if r["stop_loss"] else "On Zerodha (GTT)",
+                "Unrealized P&L (₹)": f"₹{r['pnl']:+,.2f}",
+                "Return (%)": f"{r['return_pct']:+.2f}%",
             }
-            for p in open_positions.values()
+            for r in position_rows
         ]
         st.dataframe(pd.DataFrame(pos_data), use_container_width=True)
     else:
@@ -616,9 +645,9 @@ with tab_trading:
 # TAB 2: Live Stock Screener
 # ==============================================================================
 with tab_screener:
-    st.subheader("📡 Real-Time Setup Screener (Nifty 500 & ETFs)")
+    st.subheader("📡 Setup Screener")
     st.markdown(
-        "Scans market universe for **VCP Squeezes, Relative Strength Momentum, and Stage 2 Breakouts**."
+        f"Scans the selected basket with the active strategy (**{strategy.name}**) on Yahoo Finance daily bars."
     )
     st.caption(f"Currently selected basket: **{universe_preset}** ({len(active_default_symbols)} symbols)")
 
@@ -629,7 +658,7 @@ with tab_screener:
 
         if not screener_df.empty:
             buy_triggers = screener_df[screener_df["Status"].str.contains("BUY")]
-            uptrends = screener_df[screener_df["Status"].str.contains("UPTREND")]
+            uptrends = screener_df[screener_df["Status"].str.contains("STRONG UPTREND")]
 
             col_a, col_b = st.columns(2)
             col_a.metric("Actionable BUY Signals Today", len(buy_triggers))
@@ -655,7 +684,7 @@ with tab_screener:
 with tab_matrix:
     st.subheader(f"📊 Multi-Period Horizon Performance Matrix: {strategy.name}")
     st.markdown(
-        "Evaluate compounding returns across **5, 10, 15, 20, and 25+ Year horizons** with exact Indian statutory charges (STT, GST, Stamp Duty, DP charges) and **20% STCG Capital Gains Tax** deducted."
+        "Backtest compounding returns across **5, 10, 15, 20 and 25 year horizons** with Zerodha statutory charges (STT, GST, stamp duty, DP charges) and capital gains tax deducted. Uses today's index constituents, so results carry survivorship bias."
     )
 
     mat_c1, mat_c2 = st.columns([1, 1])
@@ -672,17 +701,13 @@ with tab_matrix:
 
     if st.button("🚀 Run Multi-Period Horizon Study", type="primary"):
         with st.spinner("Downloading multi-decade data & calculating net tax-adjusted returns..."):
-            periods = [
-                ("Last 5 Years (2021-2026)", 2021),
-                ("Last 10 Years (2016-2026)", 2016),
-                ("Last 15 Years (2011-2026)", 2011),
-                ("Last 20 Years (2006-2026)", 2006),
-                ("Last 25+ Years (2000-2026)", 2000),
-            ]
+            this_year = datetime.now().year
+            periods = [(f"Last {n} Years ({this_year - n}-{this_year})", this_year - n) for n in (5, 10, 15, 20, 25)]
 
+            # Load 2 extra years before the longest horizon so indicators are warmed up at each start date
             full_data_feed = data_mgr.get_multi_decade_batch(
                 active_default_symbols,
-                datetime(2000, 1, 1),
+                datetime(this_year - 25 - 2, 1, 1),
                 datetime.now(),
             )
 
@@ -692,7 +717,7 @@ with tab_matrix:
 
             for label, s_year in periods:
                 start_dt = pd.to_datetime(f"{s_year}-01-01")
-                period_feed = {s: df.loc[start_dt:].copy() for s, df in full_data_feed.items() if len(df.loc[start_dt:]) > 50}
+                period_feed = {s: df for s, df in full_data_feed.items() if len(df.loc[start_dt:]) > 50}
 
                 if period_feed:
                     period_risk_cfg = RiskConfig(initial_capital=matrix_capital, max_open_positions=matrix_positions)
@@ -704,7 +729,7 @@ with tab_matrix:
                         equity_stcg_rate=stcg_tax_rate,
                         fno_tax_rate=fno_tax_rate,
                     )
-                    res = backtester.run(period_feed)
+                    res = backtester.run(period_feed, start_date=start_dt)
                     if res:
                         matrix_results.append(
                             {
@@ -713,7 +738,7 @@ with tab_matrix:
                                 "Gross Value (Pre-Charges)": f"₹{res['gross_portfolio_value_pre_charges']:,.2f}",
                                 "Charges Paid (STT/GST/DP)": f"₹{res['total_charges_paid']:,.2f}",
                                 "Net Value (Pre-Tax)": f"₹{res['final_portfolio_value']:,.2f}",
-                                "Tax Paid (20% STCG)": f"₹{res['tax_paid']:,.2f}",
+                                "Tax Paid": f"₹{res['tax_paid']:,.2f}",
                                 "Net Value (Post-Tax & Charges)": f"₹{res['net_final_value_after_tax']:,.2f}",
                                 "Gross CAGR": f"{res['gross_cagr_pct']:.2f}%",
                                 "Net CAGR (Post-Tax)": f"{res['cagr_pct']:.2f}%",
@@ -741,10 +766,10 @@ with tab_matrix:
     saved_raw_res = st.session_state.get("matrix_raw_res", {})
 
     if saved_matrix_results:
-        st.success("✅ Multi-Horizon Analysis Complete (100% Accounting for Brokerage, STT, GST, DP Charges & 20% STCG Tax)!")
+        st.success("✅ Multi-Horizon Analysis Complete (net of brokerage, STT, GST, stamp duty, DP charges and capital gains tax)")
         st.markdown("### 🏆 Tax & Charges Adjusted Performance Summary")
         st.dataframe(pd.DataFrame(saved_matrix_results), use_container_width=True)
-        st.caption("ℹ️ **Accounting Breakdown**: `Net Value (Post-Tax & Charges)` = `Gross Value (Pre-Charges)` − `Charges Paid (STT/GST/DP)` − `Tax Paid (20% STCG)`. All statutory charges are deducted live on each trade fill.")
+        st.caption("ℹ️ **Accounting Breakdown**: `Net Value (Post-Tax & Charges)` = `Gross Value (Pre-Charges)` − `Charges Paid (STT/GST/DP)` − `Tax Paid`. Charges are deducted on each trade fill; tax is computed per financial year on realized trades (STCG/LTCG).")
 
         st.markdown("---")
         st.markdown("### 📈 Multi-Horizon Visual Analytics & Equity Curves")
@@ -863,7 +888,7 @@ with tab_matrix:
             comp_c1, comp_c2 = st.columns(2)
             horizons = [r["Time Horizon"] for r in saved_matrix_results]
             short_labels = [
-                h.replace("Last ", "").replace(" Years", "Y").replace(" Year", "Y").replace("+", "+").replace("2026", "26").replace("2021", "21").replace("2016", "16").replace("2011", "11").replace("2006", "06").replace("2000", "00")
+                h.split(" (")[0].replace("Last ", "").replace(" Years", "Y")
                 for h in horizons
             ]
             net_vals = [saved_raw_res[h]["net_final_value_after_tax"] for h in horizons if h in saved_raw_res]
@@ -961,7 +986,9 @@ with tab_backtest:
             default=NIFTY_500_MOMENTUM_GROWTH[:8],
         )
     with col2:
-        start_year = st.selectbox("Start Year", list(range(2000, 2026)), index=21)  # Default 2021
+        this_year = datetime.now().year
+        year_options = list(range(2000, this_year))
+        start_year = st.selectbox("Start Year", year_options, index=year_options.index(this_year - 5))
     with col3:
         bt_capital = st.number_input("Custom Capital (₹)", value=100000.0, step=10000.0)
 
@@ -969,8 +996,9 @@ with tab_backtest:
         if not selected_symbols:
             st.error("Please select at least one ticker.")
         else:
-            with st.spinner("Running event-driven simulation with Zerodha charges & STCG tax..."):
-                from_dt = datetime(start_year, 1, 1)
+            with st.spinner("Running event-driven simulation with Zerodha charges & capital gains tax..."):
+                # Fetch 2 extra years so the 200 EMA / 52-week indicators are warmed up at the start date
+                from_dt = datetime(start_year - 2, 1, 1)
                 to_dt = datetime.now()
                 data_feed = data_mgr.get_multi_decade_batch(selected_symbols, from_dt, to_dt)
 
@@ -983,7 +1011,7 @@ with tab_backtest:
                     equity_stcg_rate=stcg_tax_rate,
                     fno_tax_rate=fno_tax_rate,
                 )
-                results = backtester.run(data_feed)
+                results = backtester.run(data_feed, start_date=datetime(start_year, 1, 1))
 
             if results:
                 st.success("✅ Simulation Complete!")
@@ -1049,33 +1077,142 @@ with tab_backtest:
 
 
 # ==============================================================================
-# TAB 5: Championship Guide
+# TAB: Monthly 12-1 Momentum Rotation
+# ==============================================================================
+with tab_rotation:
+    st.subheader("🔁 Monthly 12-1 Momentum Rotation")
+    st.markdown(
+        "Ranks liquid Nifty 500 stocks by return from 12 months ago to 1 month ago and holds the top N. "
+        "Run the plan on the **last trading day of the month**; stocks that fall out of the top N are sold and open slots are "
+        "filled from the ranking. Held names that stay in the top N are not touched. No stop-losses: exits are rank-based."
+    )
+    rot_c1, rot_c2 = st.columns(2)
+    rot_top_n = rot_c1.slider("Stocks to hold (top N)", 10, 30, 20, step=5)
+    rot_c2.caption(
+        f"Universe: {len(StockScreener.get_nifty_500_symbols())} current Nifty 500 constituents, "
+        f"minimum median daily traded value ₹5 crore."
+    )
+
+    if st.button("🧮 Compute Rotation Plan", type="primary"):
+        with st.spinner("Ranking the universe on 12-1 momentum..."):
+            try:
+                st.session_state["rotation_plan"] = agent.plan_momentum_rotation(top_n=rot_top_n)
+            except Exception as e:
+                st.session_state.pop("rotation_plan", None)
+                st.error(f"Could not build the plan: {e}")
+
+    plan = st.session_state.get("rotation_plan")
+    if plan:
+        st.caption(
+            f"Signal as of the latest completed bar: **{pd.Timestamp(plan['as_of']).date()}** | mode: {agent.mode.upper()} | "
+            f"equity ₹{plan['equity']:,.0f} | slot value ₹{plan['slot_value']:,.0f}"
+        )
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Sells", len(plan["sells"]))
+        m2.metric("Buys", len(plan["buys"]))
+        m3.metric("Skipped", len(plan["skipped"]))
+
+        ranked_rows = [
+            {
+                "Rank": n + 1,
+                "Symbol": sym,
+                "12-1 Return": f"{score * 100:.1f}%",
+                "Last Close (₹)": round(plan["prices"].get(sym, float("nan")), 2),
+                "Action": "HOLD" if plan["holdings"].get(sym, 0) > 0 else "BUY",
+            }
+            for n, (sym, score) in enumerate(plan["ranked"].items())
+        ]
+        st.markdown("### Target Portfolio")
+        st.dataframe(pd.DataFrame(ranked_rows), use_container_width=True)
+
+        if plan["sells"]:
+            st.markdown("### Sell (dropped out of the top N)")
+            st.dataframe(
+                pd.DataFrame(
+                    [{"Symbol": s, "Quantity": q, "Last Close (₹)": round(plan["prices"].get(s, 0.0), 2)} for s, q in plan["sells"]]
+                ),
+                use_container_width=True,
+            )
+        if plan["skipped"]:
+            st.markdown("### Skipped")
+            st.dataframe(pd.DataFrame(plan["skipped"], columns=["Symbol", "Reason"]), use_container_width=True)
+
+        if agent.mode == "live":
+            st.info("Live rotation orders are not placed by the dashboard. Use this plan to place orders manually.")
+        elif st.button("📝 Execute Plan on Paper Account"):
+            done = agent.execute_momentum_rotation(plan)
+            st.success(f"Executed {len(done)} paper orders at the last close.")
+            st.session_state.pop("rotation_plan", None)
+
+    st.markdown("---")
+    st.markdown("### Backtest")
+    bt_c1, bt_c2 = st.columns(2)
+    rot_start_year = bt_c1.selectbox(
+        "Start Year", list(range(2014, datetime.now().year)), index=list(range(2014, datetime.now().year)).index(datetime.now().year - 5), key="rot_start"
+    )
+    rot_capital = bt_c2.number_input("Capital (₹)", value=100000.0, step=10000.0, key="rot_cap")
+    st.caption(
+        "⚠️ Backtests use today's Nifty 500 constituents, so stocks that were later dropped or delisted are missing and "
+        "results are optimistic. Tax is approximate (20% of each year's gain)."
+    )
+    if st.button("🚀 Run Rotation Backtest"):
+        with st.spinner("Simulating monthly rotation..."):
+            feed = data_mgr.get_multi_decade_batch(
+                StockScreener.get_nifty_500_symbols(), datetime(rot_start_year - 2, 1, 1), datetime.now()
+            )
+            feed = {s: d for s, d in feed.items() if not d.empty}
+            res = rotation_backtest(feed, pd.Timestamp(f"{rot_start_year}-01-01"), top_n=rot_top_n, capital=rot_capital)
+        if res:
+            r1, r2, r3, r4 = st.columns(4)
+            r1.metric("CAGR (pre-tax, after costs)", f"{res['cagr_pct']:.1f}%")
+            r2.metric("CAGR (approx. after tax)", f"{res['cagr_after_tax_pct']:.1f}%")
+            r3.metric("Max Drawdown", f"{res['max_drawdown_pct']:.1f}%")
+            r4.metric("Trades", res["trades"])
+            fig = go.Figure(go.Scatter(x=res["equity_curve"].index, y=res["equity_curve"].values, mode="lines", line=dict(color="#00E676", width=2.5)))
+            fig.update_layout(template="plotly_dark", height=400, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="Portfolio Value (₹)")
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.warning("Not enough data for the selected start year.")
+
+
+# ==============================================================================
+# TAB 6: Championship Guide
 # ==============================================================================
 with tab_guide:
-    st.subheader("📘 Playbooks of World-Class Investing Champions")
+    st.subheader("📘 Strategy Rules, Charges & Limits")
     st.markdown(
         """
-        ### 👑 Mark Minervini's SEPA (Volatility Contraction Pattern - VCP)
-        1. **Stage 2 Uptrend Requirement:** $\\text{Close} > \\text{50 EMA} > \\text{200 EMA}$ and $\\text{200 EMA}$ is sloping upwards.
-        2. **Contraction Base:** Price forms 2 to 4 progressively tighter volatility contractions with drying volume.
-        3. **Pivot Breakout:** Enter as price crosses the final consolidation pivot high.
-        4. **Stop Loss:** Anchored tightly at 3-5% beneath the contraction pivot low.
+        ### 👑 VCP Breakout (`ChampionshipPatternBreakout`) — as implemented
+        Inspired by Mark Minervini's trend template. Long only, daily bars. All must hold on the signal bar:
+        1. **Stage 2 trend:** Close > 50 EMA > 200 EMA, and the 200 EMA is higher than 20 bars ago.
+        2. **Leadership:** Close within 25% of the 52-week high and at least 30% above the 52-week low.
+        3. **Pivot breakout:** Close crosses above the previous 10-day high.
+        4. **Contraction:** On the bar before the breakout, 5-day ATR ≤ 0.70 × 20-day ATR.
+        5. **Volume dry-up then surge:** prior 5-bar average volume ≤ 0.85 × 50-day average; breakout volume ≥ 1.4 × 50-day average.
+        6. **Stop:** 1.8 × 20-day ATR below the signal close. **Exit:** close below the 50 EMA.
 
-        ---
+        Not implemented: Minervini's RS-rank filter, Qullamaggie's prior 30–100% run and 10/20 EMA trailing exit, shorts.
 
-        ### 🚀 Kristjan Qullamaggie's High Tight Flags (HTF)
-        1. **Pre-requisite Run:** Stock makes a $30\\text{--}100\\%+$ move in 1 to 2 months.
-        2. **Consolidation:** Surfs the rising 10 EMA / 20 EMA for 2 to 6 weeks with volatility compression.
-        3. **Breakout Trigger:** Clean breakout above the horizontal consolidation range.
+        ### 🚀 Relative Strength Momentum / 📈 EMA Trend Continuation
+        - **Relative Strength Momentum:** Close > 200 EMA, 20 EMA > 50 EMA, 63-bar return > 8%, RSI ≥ 50, close reclaims the 20 EMA. Absolute momentum only (no Nifty comparison). Exit below the 50 EMA.
+        - **EMA Trend Continuation:** Close > 200 EMA, 20 EMA > 50 EMA, close crosses above the 20 EMA with RSI in [50, 75]. Stop 1.5 × ATR. Exit below the 50 EMA.
+        - **FnO Trend:** 13/34/100 EMA long and short signals on index spot data (^NSEI, ^NSEBANK); the backtest assumes 3× leverage.
 
-        ---
+        ### 🔁 Monthly Momentum Rotation (own tab)
+        Cross-sectional 12-1 momentum, no chart patterns. On the last trading day of the month rank the Nifty 500 by return from 12 months ago to 1 month ago (the latest month is skipped). Only stocks with median daily traded value above ₹5 crore (60 sessions) qualify. Hold the top N (default 20), equal slot value. Names that stay in the top N are left alone, dropped names are sold, open slots are filled. **No stop-losses; exits are rank-based.**
+        Execution is paper-only; for live, place the orders manually from the plan. Backtests on today's constituents are survivorship-biased. A point-in-time check put the realistic range at roughly 19–25% a year before tax with 35–45% drawdowns (single historical path, delisted losers missing, so treat it as an upper estimate).
 
-        ### 🏛️ Indian Market Statutory Charges & Tax Schedule
-        - **Securities Transaction Tax (STT):** 0.1% on Equity Delivery Buy & Sell.
-        - **Exchange Turnover Charges (NSE):** 0.00297% on Equity Delivery.
-        - **GST:** 18% on (Brokerage + Exchange Charges + SEBI Charges).
-        - **Stamp Duty:** 0.015% on Equity Delivery Buy.
-        - **DP Charges (CDSL):** ₹15.34 per delivery sell day.
-        - **Capital Gains Tax:** 20% Short Term Capital Gains (STCG) on equity trades held $< 12$ months.
+        ### ⏱️ How trades are simulated
+        - Signals are computed on a bar's close and **filled at the next bar's open** (a gap through the stop skips the entry).
+        - After a position gains 10%, an 8% trailing stop is ratcheted up (it never moves down). Live mode mirrors this on a Zerodha GTT.
+        - Live scans rank signals by 63-bar return and fill the best first.
+        - Data comes from Yahoo Finance daily bars (adjusted), not Kite. The Nifty 500 list is *today's* constituents, so historical results carry survivorship bias.
+
+        ### 🏛️ Zerodha Charges & Indian Equity Tax (modelled)
+        - **Delivery:** brokerage ₹0; STT 0.1% on buy and sell; NSE transaction 0.00307%; stamp duty 0.015% on buy; SEBI ₹10/crore; DP ₹15.34 per scrip on sell.
+        - **Futures:** brokerage min(₹20, 0.03%) per order; STT 0.05% on sell; NSE transaction 0.00183%. **Options:** ₹20 per order; STT 0.15% on sell premium; NSE transaction 0.03553%.
+        - **GST:** 18% on brokerage + transaction charges + SEBI fees.
+        - **Equity tax:** per financial year, STCG at the rate set in the sidebar (default 20%) for holdings up to 12 months; LTCG 12.5% above ₹1.25 lakh for longer holds. Short-term losses offset long-term gains within the same year. Cess, surcharge and loss carry-forward are **not** modelled. FnO profits use the flat FnO rate.
+        - Backtest results are simulations on historical data and are not a forecast.
         """
     )

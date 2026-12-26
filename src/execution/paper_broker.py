@@ -21,6 +21,7 @@ class Position:
     position_type: str = "LONG"  # "LONG" or "SHORT"
     product: str = "CNC"
     leverage: float = 1.0
+    trailing_enabled: bool = True  # False for rank-based exits (momentum rotation)
 
     @property
     def unrealized_pnl(self) -> float:
@@ -51,6 +52,7 @@ class Order:
     pnl: float = 0.0
     charges: float = 0.0
     reason: str = ""
+    holding_days: int = 0
 
 
 class PaperBroker:
@@ -101,9 +103,26 @@ class PaperBroker:
         product: str = "CNC",
         leverage: float = 1.0,
         timestamp: Optional[datetime] = None,
+        trailing_enabled: bool = True,
     ) -> Order:
         timestamp = timestamp or datetime.now()
         order_id = f"PAPER_{uuid.uuid4().hex[:8].upper()}"
+
+        if symbol in self.positions:
+            order = Order(
+                order_id=order_id,
+                symbol=symbol,
+                transaction_type="BUY",
+                quantity=0,
+                price=price,
+                order_type="MARKET",
+                product=product,
+                status="REJECTED",
+                timestamp=timestamp,
+                reason="Position already open",
+            )
+            self.order_history.append(order)
+            return order
 
         fill_price = round(price * (1.0 + (self.slippage_pct / 100.0)), 2)
         total_cost = fill_price * quantity
@@ -140,6 +159,7 @@ class PaperBroker:
             position_type="LONG",
             product=product,
             leverage=leverage,
+            trailing_enabled=trailing_enabled,
         )
 
         order = Order(
@@ -269,6 +289,10 @@ class PaperBroker:
             tx_type = "SELL"
 
         del self.positions[symbol]
+        try:
+            holding_days = max((timestamp - pos.entry_time).days, 0)
+        except TypeError:
+            holding_days = 0
 
         order = Order(
             order_id=order_id,
@@ -283,6 +307,7 @@ class PaperBroker:
             pnl=round(realized, 2),
             charges=round(charge_amt, 2),
             reason=reason,
+            holding_days=holding_days,
         )
         self.order_history.append(order)
         return order
@@ -304,13 +329,17 @@ class PaperBroker:
 
         # Wide trailing stop for multibagger runs
         if pos.position_type == "LONG":
-            if price > pos.entry_price * 1.10:  # Only start trailing after 10% gain
+            if pos.trailing_enabled and price > pos.entry_price * 1.10:  # Only start trailing after 10% gain
                 trail_level = round(price * (1.0 - trailing_sl_pnl_pct), 2)
                 if trail_level > pos.stop_loss:
                     pos.stop_loss = trail_level
 
             if pos.stop_loss > 0 and price <= pos.stop_loss:
                 self.place_sell_order(symbol, price=price, reason="Trailing SL Hit", timestamp=timestamp)
+                return
+
+            if pos.target_price > 0 and price >= pos.target_price:
+                self.place_sell_order(symbol, price=price, reason="Target Hit", timestamp=timestamp)
                 return
 
         elif pos.position_type == "SHORT":

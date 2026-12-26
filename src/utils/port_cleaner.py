@@ -4,13 +4,23 @@ import sys
 import atexit
 import socket
 import subprocess
+import time
+from pathlib import Path
 from typing import List, Optional
 
 from src.utils.logger import get_logger
 
 logger = get_logger("utils.port_cleaner")
 
-DEFAULT_PORTS = list(range(8500, 8526)) + [5000]
+DASHBOARD_PORT = 8500
+CALLBACK_PORT = 5000  # Kite redirect receiver (127.0.0.1:5000/callback)
+DEFAULT_PORTS = [DASHBOARD_PORT, CALLBACK_PORT]
+
+WORKSPACE_DIR = str(Path(__file__).resolve().parent.parent.parent)
+# A process on one of our ports is only killed if its command line looks like ours.
+OWNED_MARKERS = ("streamlit", "start_dashboard", WORKSPACE_DIR)
+
+_exit_cleanup_registered = False
 
 
 def is_port_in_use(port: int) -> bool:
@@ -19,54 +29,70 @@ def is_port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _process_command(pid: int) -> str:
+    try:
+        return subprocess.check_output(["ps", "-p", str(pid), "-o", "command="], text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        return ""
+
+
+def is_owned_process(pid: int) -> bool:
+    """True if the process command line belongs to this project / Streamlit."""
+    command = _process_command(pid).lower()
+    return any(marker.lower() in command for marker in OWNED_MARKERS)
+
+
+def _listening_pids(port: int) -> List[int]:
+    try:
+        out = subprocess.check_output(
+            ["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except Exception:
+        return []
+    return [int(p) for p in out.split() if p.isdigit()]
+
+
 def kill_process_on_port(port: int, current_pid: Optional[int] = None) -> bool:
-    """Finds and forcefully terminates any process listening on the specified port."""
-    import time
+    """Terminates this project's own (Streamlit/dashboard) listener on `port`. Unrelated processes are left alone."""
     current_pid = current_pid or os.getpid()
     killed = False
-    try:
-        # Check specifically for processes listening on the port
-        cmd = f"lsof -ti :{port} -sTCP:LISTEN"
-        pids_str = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL).strip()
-        if not pids_str:
-            cmd = f"lsof -ti tcp:{port}"
-            pids_str = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL).strip()
-
-        if pids_str:
-            pids = [int(p) for p in pids_str.split() if p.isdigit()]
-            for pid in pids:
-                if pid != current_pid:
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                        logger.info(f"Terminated stale process PID {pid} on port {port}.")
-                        killed = True
-                    except (ProcessLookupError, PermissionError):
-                        pass
-        if killed:
-            time.sleep(0.15)
-    except subprocess.CalledProcessError:
-        pass
-    except Exception as e:
-        logger.debug(f"Error checking port {port}: {e}")
+    for pid in _listening_pids(port):
+        if pid == current_pid:
+            continue
+        if not is_owned_process(pid):
+            logger.warning(f"Port {port} is held by an unrelated process (PID {pid}); leaving it running.")
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(10):
+                time.sleep(0.1)
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+            else:
+                os.kill(pid, signal.SIGKILL)
+            logger.info(f"Terminated stale process PID {pid} on port {port}.")
+            killed = True
+        except (ProcessLookupError, PermissionError):
+            pass
     return killed
 
 
 def cleanup_ports(ports: Optional[List[int]] = None, current_pid: Optional[int] = None) -> List[int]:
-    """Scans and forcefully frees all listed ports (default: 8500-8510, 5000)."""
+    """Frees the listed ports (default: dashboard 8500 and callback 5000) of this project's own stale processes."""
     ports = ports or DEFAULT_PORTS
     current_pid = current_pid or os.getpid()
-    freed = []
-    for port in ports:
-        if kill_process_on_port(port, current_pid):
-            freed.append(port)
-    return freed
+    return [port for port in ports if kill_process_on_port(port, current_pid)]
 
 
 def register_exit_cleanup(ports: Optional[List[int]] = None):
-    """
-    Registers atexit and signal handlers so that when the app/session shuts down,
-    all occupied ports are automatically released.
-    """
+    """Registers (once per process) an atexit handler that frees the project's ports on shutdown."""
+    global _exit_cleanup_registered
+    if _exit_cleanup_registered:
+        return
+    _exit_cleanup_registered = True
+
     ports_to_clean = ports or DEFAULT_PORTS
     my_pid = os.getpid()
 

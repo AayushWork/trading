@@ -3,7 +3,7 @@ import numpy as np
 from typing import Dict, List, Any, Optional
 from datetime import datetime
 
-from src.strategies.base import BaseStrategy, SignalType
+from src.strategies.base import BaseStrategy, SignalType, TradeSignal
 from src.risk.risk_manager import RiskManager
 from src.execution.paper_broker import PaperBroker
 from src.execution.charges_calculator import IndianMarketChargesCalculator
@@ -34,23 +34,30 @@ class Backtester:
         self.equity_curve: List[Dict[str, Any]] = []
         self.total_charges_paid = 0.0
 
-    def run(self, data_feed: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
-        """Runs ultra-fast event-driven backtest using vectorized signal indexing and O(1) price lookups."""
+    def run(self, data_feed: Dict[str, pd.DataFrame], start_date: Optional[datetime] = None) -> Dict[str, Any]:
+        """
+        Runs the event-driven backtest using vectorized signal indexing and O(1) price lookups.
+        Signals fire on a bar's close and fill at the next bar's open. If `start_date` is given,
+        indicators are warmed up on the earlier history in `data_feed` but trading starts on `start_date`.
+        """
         self.equity_curve = []
         self.total_charges_paid = 0.0
 
         # Precompute vectorized signals & fast O(1) price lookup tables
         signals_by_date: Dict[Any, List[TradeSignal]] = {}
         close_prices: Dict[str, Dict[Any, float]] = {}
+        open_prices: Dict[str, Dict[Any, float]] = {}
         all_timestamps_set = set()
 
         for s, df in data_feed.items():
             if len(df) < 30:
                 continue
 
-            # Fast O(1) close price dictionary
+            # Fast O(1) price dictionaries (signals fill at the NEXT bar's open)
             close_dict = dict(zip(df.index, df["close"].astype(float)))
             close_prices[s] = close_dict
+            open_col = df["open"] if "open" in df.columns else df["close"]
+            open_prices[s] = dict(zip(df.index, open_col.astype(float)))
             all_timestamps_set.update(df.index)
 
             # Vectorized signals
@@ -61,6 +68,9 @@ class Backtester:
                 signals_by_date[ts].append(sig)
 
         all_timestamps = sorted(list(all_timestamps_set))
+        if start_date is not None:
+            start_ts = pd.Timestamp(start_date)
+            all_timestamps = [t for t in all_timestamps if t >= start_ts]
         if not all_timestamps:
             return {}
 
@@ -71,72 +81,28 @@ class Backtester:
         self.broker.is_fno = is_fno
         self.broker.is_options = is_options
 
+        pending: List[Any] = []  # signals generated on the previous bar, filled at this bar's open
+
         for current_time in all_timestamps:
             # 1. Update compounding equity
             self.risk_manager.set_current_equity(self.broker.portfolio_value)
 
-            # 2. Update price and trailing stop ONLY for active open positions
+            # 2. Fill the previous bar's signals at this bar's open (no look-ahead)
+            carried: List[Any] = []
+            for signal in pending:
+                symbol = signal.symbol
+                fill_open = open_prices.get(symbol, {}).get(current_time)
+                if fill_open is None:
+                    carried.append(signal)  # no bar for this symbol today; retry next bar
+                    continue
+                self._execute_signal(signal, fill_open, current_time, is_fno, leverage)
+            pending = carried
+
+            # 3. Update price and trailing stop ONLY for active open positions (at the close)
             for symbol, pos in list(self.broker.positions.items()):
                 sym_prices = close_prices.get(symbol)
                 if sym_prices and current_time in sym_prices:
                     self.broker.update_market_price(symbol, sym_prices[current_time], timestamp=current_time)
-
-            # 3. Process signals ONLY for symbols that fired a trigger on this date
-            day_signals = signals_by_date.get(current_time)
-            if day_signals:
-                for signal in day_signals:
-                    symbol = signal.symbol
-                    current_price = close_prices[symbol].get(current_time, signal.entry_price)
-
-                    # Handle BUY / LONG Signal
-                    if signal.signal_type == SignalType.BUY:
-                        if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
-                            self.broker.place_sell_order(symbol, price=current_price, reason="Reverse to Long", timestamp=current_time)
-
-                        if symbol not in self.broker.positions:
-                            open_pos_count = len(self.broker.positions)
-                            check = self.risk_manager.calculate_position_size(
-                                entry_price=signal.entry_price,
-                                stop_loss=signal.stop_loss,
-                                target_price=signal.target_price,
-                                current_open_positions=open_pos_count,
-                                available_cash=self.broker.cash,
-                            )
-                            if check.is_allowed and check.quantity > 0:
-                                self.broker.place_buy_order(
-                                    symbol=symbol,
-                                    quantity=check.quantity,
-                                    price=signal.entry_price,
-                                    stop_loss=signal.stop_loss,
-                                    target_price=signal.target_price,
-                                    leverage=leverage,
-                                    timestamp=current_time,
-                                )
-
-                    # Handle SELL / SHORT Signal
-                    elif signal.signal_type == SignalType.SELL:
-                        if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
-                            self.broker.place_sell_order(symbol, price=current_price, reason=signal.reason, timestamp=current_time)
-
-                        if is_fno and symbol not in self.broker.positions:
-                            open_pos_count = len(self.broker.positions)
-                            check = self.risk_manager.calculate_position_size(
-                                entry_price=signal.entry_price,
-                                stop_loss=signal.stop_loss,
-                                target_price=signal.target_price,
-                                current_open_positions=open_pos_count,
-                                available_cash=self.broker.cash,
-                            )
-                            if check.is_allowed and check.quantity > 0:
-                                self.broker.place_short_order(
-                                    symbol=symbol,
-                                    quantity=check.quantity,
-                                    price=signal.entry_price,
-                                    stop_loss=signal.stop_loss,
-                                    target_price=signal.target_price,
-                                    leverage=leverage,
-                                    timestamp=current_time,
-                                )
 
             # Record daily equity point
             self.equity_curve.append(
@@ -147,6 +113,9 @@ class Backtester:
                     "open_positions": len(self.broker.positions),
                 }
             )
+
+            # 4. Signals fired on this bar's close become orders for the next bar's open
+            pending.extend(signals_by_date.get(current_time, []))
 
         # Liquidate open positions at final close price for complete accounting
         if all_timestamps:
@@ -161,32 +130,89 @@ class Backtester:
 
         return self._generate_report(all_timestamps, is_fno=is_fno)
 
+    def _execute_signal(self, signal, fill_open: float, current_time, is_fno: bool, leverage: float) -> None:
+        """Executes a signal generated on the previous bar at this bar's open price."""
+        symbol = signal.symbol
+
+        if signal.signal_type == SignalType.BUY:
+            if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "SHORT":
+                self.broker.place_sell_order(symbol, price=fill_open, reason="Reverse to Long", timestamp=current_time)
+
+            # Gapped through the stop: the setup is invalid, skip it
+            if symbol not in self.broker.positions and not (signal.stop_loss > 0 and fill_open <= signal.stop_loss):
+                check = self.risk_manager.calculate_position_size(
+                    entry_price=fill_open,
+                    stop_loss=signal.stop_loss,
+                    target_price=signal.target_price,
+                    current_open_positions=len(self.broker.positions),
+                    available_cash=self.broker.cash,
+                )
+                if check.is_allowed and check.quantity > 0:
+                    self.broker.place_buy_order(
+                        symbol=symbol,
+                        quantity=check.quantity,
+                        price=fill_open,
+                        stop_loss=signal.stop_loss,
+                        target_price=signal.target_price,
+                        leverage=leverage,
+                        timestamp=current_time,
+                    )
+
+        elif signal.signal_type == SignalType.SELL:
+            if symbol in self.broker.positions and self.broker.positions[symbol].position_type == "LONG":
+                self.broker.place_sell_order(symbol, price=fill_open, reason=signal.reason, timestamp=current_time)
+
+            if is_fno and symbol not in self.broker.positions and not (signal.stop_loss > 0 and fill_open >= signal.stop_loss):
+                check = self.risk_manager.calculate_position_size(
+                    entry_price=fill_open,
+                    stop_loss=signal.stop_loss,
+                    target_price=signal.target_price,
+                    current_open_positions=len(self.broker.positions),
+                    available_cash=self.broker.cash,
+                )
+                if check.is_allowed and check.quantity > 0:
+                    self.broker.place_short_order(
+                        symbol=symbol,
+                        quantity=check.quantity,
+                        price=fill_open,
+                        stop_loss=signal.stop_loss,
+                        target_price=signal.target_price,
+                        leverage=leverage,
+                        timestamp=current_time,
+                    )
+
     def _generate_report(self, all_timestamps: List[datetime], is_fno: bool = False) -> Dict[str, Any]:
         """Calculates performance analytics net of charges and capital gains tax."""
         trades = [o for o in self.broker.order_history if o.transaction_type in ("SELL", "COVER")]
         total_trades = len(trades)
-        winning_trades = [t for t in trades if t.pnl > 0]
-        losing_trades = [t for t in trades if t.pnl <= 0]
+        # Trade results are net of brokerage & statutory charges
+        winning_trades = [t for t in trades if t.pnl - t.charges > 0]
+        losing_trades = [t for t in trades if t.pnl - t.charges <= 0]
 
         win_count = len(winning_trades)
         loss_count = len(losing_trades)
         win_rate = (win_count / total_trades * 100.0) if total_trades > 0 else 0.0
 
-        gross_profit = sum(t.pnl for t in winning_trades)
-        gross_loss = abs(sum(t.pnl for t in losing_trades))
+        gross_profit = sum(t.pnl - t.charges for t in winning_trades)
+        gross_loss = abs(sum(t.pnl - t.charges for t in losing_trades))
         profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (gross_profit if gross_profit > 0 else 1.0)
 
         # Portfolio values
         final_portfolio_value = self.broker.portfolio_value
         net_profit_before_tax = final_portfolio_value - self.initial_capital
 
-        # Calculate Capital Gains Tax
-        tax_paid = IndianMarketChargesCalculator.calculate_tax(
-            net_profit_before_tax=net_profit_before_tax,
-            is_fno=is_fno,
-            equity_stcg_rate=self.equity_stcg_rate,
-            fno_income_tax_rate=self.fno_tax_rate,
-        )
+        # Tax: equity uses per-FY STCG/LTCG on realized trades; FnO is flat business-income tax
+        if is_fno:
+            tax_paid = IndianMarketChargesCalculator.calculate_tax(
+                net_profit_before_tax=net_profit_before_tax,
+                is_fno=True,
+                fno_income_tax_rate=self.fno_tax_rate,
+            )
+        else:
+            tax_paid = IndianMarketChargesCalculator.calculate_equity_tax(
+                [(t.timestamp, t.holding_days, t.pnl - t.charges) for t in trades],
+                stcg_rate=self.equity_stcg_rate,
+            )
 
         net_portfolio_value_after_tax = final_portfolio_value - tax_paid
         net_profit_after_tax = net_portfolio_value_after_tax - self.initial_capital

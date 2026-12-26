@@ -1,64 +1,95 @@
 ---
 name: zerodha-trading-lab
-description: Guide for operating, modifying, and monitoring the Zerodha Algo Trading System & Tax-Adjusted Research Lab — covers Kite Connect API authentication, Champion Breakout strategies, Risk Manager with 3-slot capital allocation, cloud GTT trailing stop-losses, incremental delta caching, vectorized backtests, and the Zerodha Trading MCP server. Use whenever working on Zerodha trading bots, backtests, or market execution in this workspace.
+description: Operate, modify, test and debug the Zerodha (Kite Connect) algo-trading workspace — Streamlit dashboard, NSE daily-bar strategies (VCP breakout, relative-strength pullback, EMA momentum), monthly 12-1 momentum rotation, backtester with Indian charges and tax, paper/live order execution with GTT stops, Yahoo data cache, and the zerodha-trading MCP server. Use for any work on trading bots, backtests, scans, cache repair or order execution in this workspace.
 ---
 
-# Zerodha Algo Trading System & Tax-Adjusted Research Lab
+# Zerodha Trading Lab
 
-High-alpha algorithmic trading system and research lab built for Zerodha Kite Connect and the Indian stock market (NSE).
+Python 3.9 project. Daily bars only, NSE equities, long-only (the FnO strategy can short in backtests). Everything runs from the workspace root with `.venv/bin/python`.
 
-## Architecture & Core Modules
+## Safety rules
+- Live mode places real orders with real money. Never place orders, call live-mode UI actions, or run `emergency_square_off` in live mode as part of a check or test. Use paper mode or fakes (`tests/fakes.py`).
+- Never print or commit `.env` or `.token_cache.json`; never write credentials into files or chat.
+- A dashboard may already be running on port 8500. Do not kill it. Restarting is the user's call (new code only loads after a restart).
+- When running `streamlit.testing.v1.AppTest` in-process, first set `src.utils.port_cleaner._exit_cleanup_registered = True` and use `PYTHONPATH=.`.
 
-1. **Authentication (`src/auth/session.py`)**:
-   - 1-Click morning OAuth: user authenticates on Zerodha.com → redirected to `http://127.0.0.1:5000/callback`.
-   - Access token cached in `.token_cache.json` for the trading day. No passwords or TOTPs stored on disk.
+## Layout
+| Path | Role |
+|---|---|
+| `app.py` | Streamlit dashboard (tabs: Trading Terminal, Live Setup Screener, Multi-Period Horizon Matrix, Custom Backtest Lab, Momentum Rotation, Guide). The sidebar strategy defaults to Relative Strength |
+| `main.py` | CLI: `--auth`, `--mode paper\|live\|backtest`, `--days N`. The `paper`/`live` loop uses `EMAMomentumBreakout` on the `config/settings.yaml` watchlist, not the dashboard's selected strategy |
+| `start_dashboard.py` | Starts Streamlit on 8500 after freeing the project's own stale listener |
+| `config/config.py`, `config/settings.yaml` | Config; env vars below |
+| `src/auth/session.py` | `KiteAuthManager`: login URL, request_token exchange, token cached in `.token_cache.json` (valid for the day), callback listener on 127.0.0.1:5000 |
+| `src/data/historical.py` | `HistoricalDataManager`: Yahoo Finance daily data + disk cache |
+| `src/strategies/` | `pattern_breakout.py` (VCP; the `AutonomousTradingAgent` constructor default), `relative_strength.py`, `ema_momentum.py`, `fno_momentum.py`, `adaptive_meta.py`, `momentum_rotation.py` (pure functions), `base.py` |
+| `src/screener/screener.py` | `StockScreener.scan_universe` (table) and `scan_and_generate_signals` (BUY signals ranked by 63-bar return) |
+| `src/risk/risk_manager.py` | Slot sizing, daily-loss circuit breaker, `compute_trailing_stop` |
+| `src/execution/` | `paper_broker.py`, `order_manager.py` (paper/live dispatch, GTT), `runner.py` (`AutonomousTradingAgent`), `charges_calculator.py` |
+| `src/backtest/` | `backtester.py` (event-driven, per-stock strategies), `rotation_backtest.py` (monthly rotation) |
+| `src/utils/port_cleaner.py` | Port constants (dashboard 8500, callback 5000) and safe stale-process cleanup |
+| `scripts/verify_cache.py` | Audits and repairs `data_cache/` against fresh Yahoo data |
+| `mcp_server/` | TypeScript MCP server; build with `npm run build` in that folder |
+| `tests/` | pytest suite; `tests/fakes.py` has `FakeKite` and `RecordingNotifier` |
 
-2. **Strategies (`src/strategies/`)**:
-   - `ChampionshipPatternBreakout`: Minervini VCP & Qullamaggie High Tight Flags (Stage 2: `Close > 50 > 200 EMA`, $ATR_5 / ATR_{20} \le 0.70$, 10-day pivot breakout, trailing stops).
-   - `EMAMomentumBreakout`: 20/50/200 EMA crossover with RSI momentum.
-   - `RelativeStrengthMomentum`: 3M/6M relative strength outperformance vs Nifty 50.
-   - `FnODirectionalMomentum`: 2-way Nifty/BankNifty futures/options trend strategy.
-   - All strategies implement `generate_signals_vectorized(df, symbol)` for $O(1)$ vectorized numpy evaluation.
+## Environment variables
+`KITE_API_KEY`, `KITE_API_SECRET` (required for Kite), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (optional alerts), `TRADING_MODE` (overrides `mode` in settings.yaml). `KITE_USER_ID`, `KITE_PASSWORD`, `KITE_TOTP_SECRET` are loaded into config but nothing logs in with them; login is the manual request_token flow. Set the Kite app's redirect URL to `http://127.0.0.1:5000/callback`.
 
-3. **Incremental Delta Caching & Data (`src/data/historical.py`)**:
-   - Master persistent disk cache: `data_cache/<SYMBOL>_historical.csv`.
-   - Concurrent batch fetcher (`get_multi_decade_batch()`, 12 threads) with progress callbacks.
-   - Delta sync: downloads historical data once; subsequent runs only fetch missing dates (`cached_max → today`), enabling sub-2-second data loading across 500 stocks.
+## Data
+- Source is Yahoo Finance (`<SYMBOL>.NS`, indices like `^NSEI`), split/dividend adjusted. Kite is used only for orders, holdings, margins.
+- The only cache is `data_cache/<SYMBOL>_historical.csv`. Legacy `*_yf_<start>_<end>.csv` files are ignored (they once truncated and corrupted caches).
+- On read: if the cache starts later than requested, older history is fetched once per symbol per day (and rejected if prices disagree); if it lacks the latest session, a delta is fetched once per symbol per day; deltas whose prices do not match the cache are discarded (`delta_is_consistent`). Today's bar is dropped until 15:45 IST.
+- A failed download returns an empty frame. There is no synthetic fallback; `generate_mock_ohlcv` is for tests only.
+- `yf.Ticker(...).history` is used, not `yf.download` (the latter returned other tickers' prices under threads).
+- Repair a suspect cache: `.venv/bin/python scripts/verify_cache.py --dry-run` to audit, without `--dry-run` to replace files that differ from fresh data by more than `--tolerance` (default 0.03) or are missing sessions. Takes a long time for 500 symbols; run it in the background.
+- Universe: `StockScreener.get_nifty_500_symbols()` (NSE constituents CSV, cached; falls back to `DEFAULT_UNIVERSE`). It lists today's constituents, so backtests over it have survivorship bias.
 
-4. **Vectorized Event-Driven Backtesting (`src/backtest/backtester.py`)**:
-   - Pre-indexes signals by timestamp (`signals_by_date`).
-   - Slices only active open positions (0–3 stocks) with $O(1)$ price lookups.
-   - Evaluates 5 multi-period horizons (5Y, 10Y, 15Y, 20Y, 25Y) across 500 stocks in ~15 seconds (net of all charges & 20% STCG tax).
+## Strategies
+- **ChampionshipPatternBreakout (VCP)**: all of — close > EMA50 > EMA200 with EMA200 rising over 20 bars; within 25% of the 52-week high and 30% above the 52-week low; close crosses above the prior 10-day high; ATR5/ATR20 on the prior bar ≤ 0.70; mean volume of the prior 5 bars ≤ 0.85× the 50-day average; breakout volume ≥ 1.4× average. Stop = close − 1.8×ATR20, no target. Exit (SELL) when close falls below EMA50. Not implemented: RS-rank, prior-run filter, short side. Thresholds are in `params`.
+- **RelativeStrengthMomentum**: close > EMA200, EMA20 > EMA50, 63-bar return > `momentum_threshold` % (default 8.0), RSI ≥ 50, close reclaims EMA20; stop 2×ATR; exit below EMA50. It is an absolute-return filter, not a ranking against Nifty.
+- **EMAMomentumBreakout**: EMA-trend breakout; docstring lists the exact rules.
+- **FnODirectionalMomentum**: index/futures momentum (EMA 13/34); treated as FnO by the backtester (3× leverage, FnO charges, 30% flat tax).
+- **AdaptiveChampionEngine**: RS signal if present, else VCP. It does not gate by regime; `classify_market_sentiment(index_df)` is an informational 0–100 index-trend score and returns regime UNKNOWN / score `None` when there are fewer than 50 bars.
+- Strategies must implement `calculate_indicators`, `generate_signal`, and (for speed) `generate_signals_vectorized`; the single-bar and vectorized paths must agree (tested for VCP).
 
-5. **Risk & Sizing Manager (`src/risk/risk_manager.py`)**:
-   - **Capital Split**: 3 concentrated slots (`full_capital` split, ~₹33,333/trade for ₹1L capital).
-   - **Circuit Breaker**: Halts entries if daily loss exceeds 2% (₹2,000 on ₹1L).
-   - **Sizing Mode**: Cash-and-Carry (CNC) equity delivery with zero margin debt.
+## Momentum rotation (`momentum_rotation.py`, `rotation_backtest.py`, agent methods, dashboard tab)
+- Rule: on the last trading day of the month rank symbols by `close[t-21] / close[t-252] - 1`; eligible = price on that day, full window, median 60-day traded value ≥ ₹5 crore (and, in backtests, a member of the index on that date when `membership` is given). Hold the top 20, slot value = equity / 20. Held names still in the top 20 are untouched; dropped names are sold; open slots are bought in rank order with whole shares and available cash. No stops; exit is by rank only.
+- Backtest: signal on month-end close, fills at the next open, 0.17% per side cost, approximate tax (20% of each calendar year's positive gain, no carry-forward). Without `membership` the universe is today's constituents (survivorship-biased).
+- Agent: `plan_momentum_rotation(symbols=None, top_n=20)` places no orders and works in both modes (live reads holdings and margins). `execute_momentum_rotation(plan)` is **paper-only** and raises in live mode; paper rotation positions use `trailing_enabled=False` so the +10% trailing stop does not apply. Live orders are placed manually from the plan.
+- Point-in-time check (membership history from the CC0 dataset `aditya-jha/nse-historical-membership`; 121 delisted names had no prices): about 19–25% a year before tax, 35–45% max drawdown, across start years 2018/2021/2023 and two rebalancing implementations. Biased (today's constituents) runs showed 33–59%. A single path; treat as research.
 
-6. **Statutory Charges & Tax Engine (`src/execution/charges_calculator.py`)**:
-   - Deducts Zerodha brokerage (₹0 CNC / ₹20 FnO), STT, NSE Exchange charges, GST (18%), Stamp duty, SEBI turnover, and CDSL DP charges (₹15.34/exit).
-   - Computes net post-tax CAGR with 20% STCG / 30% FnO deductions.
+## Backtester (`Backtester.run(data_feed, start_date=None)`)
+- A signal on a bar's close fills at the **next bar's open**; a BUY whose open is at/below the stop is skipped; signals on the last bar never trade.
+- `start_date` warms indicators up on earlier history but only trades from that date.
+- Slippage 0.05% per side by default; open positions are liquidated at the final close.
+- Position size = slot capital (`equity / max_open_positions`, capped by cash), compounding.
+- Stops/trailing: the paper broker checks the close; fills happen at that close (no intrabar stop fill).
+- Win rate and profit factor are net of charges. Equity tax uses `calculate_equity_tax` per financial year: STCG 20%, LTCG 12.5% above ₹1.25 lakh exemption for holds > 365 days, short-term loss offsets long-term gain. No cess, no loss carry-forward. FnO is a flat 30% of net profit.
+- Limits: daily bars only, survivorship bias, no liquidity/impact model, no corporate-action handling beyond Yahoo's adjustment.
 
-7. **Order Manager & Cloud GTT Trailing (`src/execution/order_manager.py`, `src/execution/runner.py`)**:
-   - Dispatches orders to `PaperBroker` or live Kite Connect.
-   - Auto-attaches Zerodha Cloud GTT stop-loss trigger on purchase.
-   - Dynamically ratchets GTT stop-loss higher on Zerodha's servers (`kite.modify_gtt`) on 10%+ upward moves (8% trailing buffer from peak).
+## Charges (`IndianMarketChargesCalculator`)
+Zerodha equity delivery has zero brokerage; the calculator adds STT, exchange transaction charges, SEBI fees, stamp duty, DP charges and GST at the rates coded in `charges_calculator.py` (check that file for current values; rates change). Intraday/futures pay the lower of 0.03% or ₹20 per order; options pay ₹20 per order.
 
-8. **Dynamic Nifty 500 Screener (`src/screener/screener.py`)**:
-   - Fetches and caches all 500 official constituents directly from NSE archives (`ind_nifty500list.csv`).
+## Execution
+- **Paper** (`PaperBroker`): in memory only, fills at price ± slippage, rejects duplicate buys, scales quantity to cash, charges applied on sell, trailing stop starts at +10% gain and sits 8% below price (never lowered), target exits supported.
+- **Live** (`OrderManager`, mode `live`): market CNC orders via Kite. Owned shares = `kite.holdings()` (quantity + `t1_quantity`) merged with `kite.positions()["net"]`, no double count; slot counts use this merged set, so overnight holdings occupy slots. A buy is skipped if the symbol is held, the account state can't be read, or the quantity is 0.
+- After a live BUY a single-leg cloud GTT stop (limit 0.5% under trigger) is placed; if that fails an "UNPROTECTED POSITION" alert is sent.
+- Trailing stop: `update_positions_and_stops` raises the GTT with `modify_gtt(trigger_type=...)` only when +10% above average price, to 8% below last price, never lower than the existing trigger and always below the last price.
+- Live SELL sells the held quantity after deleting that symbol's active GTTs. `emergency_square_off_all` does this for every holding and counts only successful orders; it returns 0 if unauthenticated.
+- Circuit breaker: `refresh_circuit_breaker` feeds realised + unrealised day P&L (Kite positions in live, today's paper sells in paper) to `RiskManager`; entries are blocked once the loss reaches `max_daily_loss_percent` (default 2%).
+- Kite holdings/positions field semantics are assumed from the Kite API docs and are tested only against `FakeKite`, never against the real account.
 
-9. **Dashboard & Port Cleaner (`app.py`, `start_dashboard.py`, `src/utils/port_cleaner.py`)**:
-   - Streamlit dashboard pinned to `http://localhost:8500`.
-   - Automatically cleans occupied ports `8500–8515` and `5000` on startup and exit.
+## Dashboard
+Run `.venv/bin/python start_dashboard.py` (port 8500). The Kite login redirect is received by a listener on port 5000 started once per session. The Nifty trend banner uses real `^NSEI` data and shows UNKNOWN when it is unavailable. Positions, slots and sizing come from `agent.get_position_rows()` in both modes. Backtest tabs use the same `Backtester` and `start_date` warm-up.
 
-10. **MCP Server (`mcp_server/`, `.bob/mcp.json`)**:
-    - Exposes 7 tools: `zerodha_get_login_url`, `zerodha_submit_request_token`, `zerodha_get_portfolio_status`, `zerodha_scan_market_opportunities`, `zerodha_execute_scan_trades`, `zerodha_update_trailing_stops`, `zerodha_emergency_square_off`.
+## MCP server (`zerodha-trading`)
+Tools: `zerodha_get_login_url`, `zerodha_submit_request_token`, `zerodha_get_portfolio_status`, `zerodha_scan_market_opportunities`, `zerodha_execute_scan_trades`, `zerodha_update_trailing_stops`, `zerodha_emergency_square_off`. Each call runs a fresh Python process; mode, capital and max positions go via argv. Live mode requires a valid cached Kite session or aborts. Paper state does not persist between calls. `update_trailing_stops` and `emergency_square_off` default to **live**. After editing `mcp_server/src/index.ts` run `npm run build` there.
 
-## Daily Operating Routine
+## Tests
+`.venv/bin/python -m pytest -q` (offline: no network, no Kite). Network and Telegram are replaced by monkeypatched `_download_yf_range`, `FakeKite` and `RecordingNotifier`. When fixing a bug, add a regression test next to the existing ones (`test_order_manager_live.py`, `test_runner.py`, `test_historical.py`, `test_backtester_execution.py`, `test_vcp.py`, `test_screener.py`, `test_momentum_rotation.py`, ...).
 
-1. **Launch**: `./.venv/bin/python3 start_dashboard.py` (opens Streamlit on `http://localhost:8500`).
-2. **Morning Auth (9:00–9:15 AM)**: Click 1-Click Login button, authenticate via Zerodha OAuth redirect.
-3. **Execute Entries (9:20 AM)**: Click `▶ Run Watchlist Scan & Execute Entries` (or trigger via MCP tools in Bob chat).
-   - Ratchets active trailing stop-losses on Zerodha GTT.
-   - Scans Nifty 500 and buys top setups into available slots.
-4. **Testing**: Run `./.venv/bin/pytest` (23 unit tests).
+## Known limitations
+- No intraday/streaming trading; `src/data/stream.py` is not used by the dashboard.
+- Paper account is not persisted across restarts.
+- Real-money behaviour of GTT and holdings handling has not been exercised against a live account by the tests.
+- Backtest results depend on Yahoo's adjusted data and today's index constituents; treat them as research, not expectations.

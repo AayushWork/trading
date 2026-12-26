@@ -11,9 +11,13 @@ logger = get_logger("strategy.relative_strength")
 
 class RelativeStrengthMomentum(BaseStrategy):
     """
-    Relative Strength (RS) High-Alpha Momentum Strategy.
-    Ranks market leaders by 3-month and 6-month momentum, riding multi-baggers
-    and trailing stops tightly to maximize CAGR (targeting 25%-40%+ CAGR).
+    Absolute-momentum trend pullback strategy (long only).
+
+    Buy: close > 200 EMA, 20 EMA > 50 EMA, 63-bar return > `momentum_threshold` %,
+    RSI >= `rsi_min`, and close reclaims the 20 EMA after the prior close was at or
+    below it. Stop = close - atr_multiplier * ATR. Exit: close crosses below the 50 EMA.
+
+    Note: this is an absolute return filter, not a ranking against the Nifty index.
     """
 
     def __init__(self, params: Optional[Dict[str, Any]] = None):
@@ -22,6 +26,7 @@ class RelativeStrengthMomentum(BaseStrategy):
             "slow_ema": 50,
             "trend_ema": 200,
             "momentum_lookback": 63,  # ~3 trading months
+            "momentum_threshold": 8.0,  # minimum lookback return, in percent
             "rsi_period": 14,
             "rsi_min": 50.0,
             "atr_multiplier": 2.0,
@@ -89,8 +94,8 @@ class RelativeStrengthMomentum(BaseStrategy):
 
         timestamp = latest.name if isinstance(latest.name, datetime) else datetime.now()
 
-        # Buy condition: Stock in massive uptrend, strong 3-month momentum (> 10%), bouncing on 20 EMA
-        if close > trend_ema and fast_ema > slow_ema and mom_score > 8.0 and rsi >= self.params["rsi_min"]:
+        # Buy condition: uptrend, lookback return above threshold, reclaiming the 20 EMA
+        if close > trend_ema and fast_ema > slow_ema and mom_score > self.params["momentum_threshold"] and rsi >= self.params["rsi_min"]:
             if prev_close <= prev_fast_ema and close > fast_ema and atr > 0:
                 stop_loss = round(close - (self.params["atr_multiplier"] * atr), 2)
                 return TradeSignal(
@@ -138,7 +143,7 @@ class RelativeStrengthMomentum(BaseStrategy):
         atr = df_ind["atr"].values
         timestamps = df_ind.index
 
-        is_uptrend = (close > trend_ema) & (fast_ema > slow_ema) & (mom_score > 8.0) & (rsi >= self.params["rsi_min"])
+        is_uptrend = (close > trend_ema) & (fast_ema > slow_ema) & (mom_score > self.params["momentum_threshold"]) & (rsi >= self.params["rsi_min"])
         is_breakout = (prev_close <= prev_fast_ema) & (close > fast_ema)
         buy_mask = is_uptrend & is_breakout & (atr > 0)
 

@@ -1,7 +1,8 @@
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
@@ -15,13 +16,42 @@ from src.utils.logger import get_logger
 logger = get_logger("data.historical")
 
 
+IST = ZoneInfo("Asia/Kolkata")
+MARKET_CLOSE = dtime(15, 45)  # NSE closes 15:30; leave time for the final daily bar to settle
+
+
+def last_expected_session(today: datetime) -> pd.Timestamp:
+    """Most recent weekday on or before `today` (exchange holidays are unknown, so this may be a holiday)."""
+    day = pd.Timestamp(today.date())
+    while day.weekday() >= 5:
+        day -= pd.Timedelta(days=1)
+    return day
+
+
 class HistoricalDataManager:
-    """Manages downloading, caching, and serving historical OHLCV data from Kite or Yahoo Finance."""
+    """
+    Manages downloading, caching, and serving historical daily OHLCV data (Yahoo Finance, split/dividend adjusted).
+
+    Data is never fabricated: if a download fails the symbol is simply missing from the result.
+    `generate_mock_ohlcv` exists only for tests and offline experiments and is never used as a fallback.
+    """
 
     def __init__(self, kite_client=None, cache_dir: Optional[Path] = None):
         self.kite = kite_client
         self.cache_dir = cache_dir or (Path(__file__).resolve().parent.parent.parent / "data_cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._delta_checked: Dict[str, Any] = {}  # symbol -> date of the last delta attempt (limits network churn)
+        self._backfill_checked: Dict[str, Any] = {}  # symbol -> date of the last attempt to extend history backwards
+
+    @staticmethod
+    def drop_incomplete_today(df: pd.DataFrame, now: Optional[datetime] = None) -> pd.DataFrame:
+        """Removes today's bar while the market is still open, so signals never use a half-formed candle."""
+        if df is None or df.empty:
+            return df
+        now = now or datetime.now(IST)
+        if df.index.max().date() == now.date() and now.time() < MARKET_CLOSE:
+            return df.iloc[:-1]
+        return df
 
     @staticmethod
     def sanitize_price_series(df: pd.DataFrame) -> pd.DataFrame:
@@ -59,19 +89,36 @@ class HistoricalDataManager:
 
         return df
 
+    @staticmethod
+    def delta_is_consistent(cached: pd.DataFrame, delta: pd.DataFrame, tolerance: float = 0.05) -> bool:
+        """
+        True if freshly downloaded bars agree with the cache on the dates they share (median close within
+        `tolerance`, which absorbs dividend re-adjustment). Without overlap, falls back to a scale check.
+        """
+        overlap = cached.index.intersection(delta.index)
+        if len(overlap) > 0:
+            old = cached.loc[overlap, "close"].astype(float)
+            new = delta.loc[overlap, "close"].astype(float)
+            rel = ((new - old).abs() / old.replace(0, np.nan)).dropna()
+            return bool(len(rel) == 0 or rel.median() <= tolerance)
+        last_cached = float(cached["close"].iloc[-1])
+        first_delta = float(delta["close"].iloc[0])
+        return not (last_cached > 0 and (first_delta / last_cached < 0.35 or first_delta / last_cached > 3.0))
+
     def _download_yf_range(self, ticker: str, clean_sym: str, start_dt: datetime, end_dt: datetime) -> pd.DataFrame:
         """Internal helper to download and format OHLCV data from Yahoo Finance."""
         if yf is None:
-            return self.generate_mock_ohlcv(clean_sym, start_dt, end_dt)
+            logger.error("yfinance is not installed; cannot download market data.")
+            return pd.DataFrame()
         try:
-            raw_df = yf.download(
-                ticker,
+            # Ticker.history is used instead of yf.download: download() shares module-level state between
+            # threads, so concurrent calls were observed returning another ticker's prices.
+            raw_df = yf.Ticker(ticker).history(
                 start=start_dt.strftime("%Y-%m-%d"),
                 end=end_dt.strftime("%Y-%m-%d"),
-                progress=False,
                 auto_adjust=True,  # Adjust for splits and dividends
             )
-            if raw_df.empty:
+            if raw_df is None or raw_df.empty:
                 return pd.DataFrame()
 
             # Flatten MultiIndex columns if present (yfinance v0.2.38+)
@@ -117,7 +164,8 @@ class HistoricalDataManager:
 
         df = pd.DataFrame()
         if use_cache:
-            # 1. Try canonical cache file
+            # Canonical cache file only. (Legacy `<SYM>_yf_<start>_<end>.csv` files are ignored: they were written by
+            # the old threaded downloader, and picking one by name silently truncated or corrupted the history.)
             if cache_file.exists():
                 try:
                     df = pd.read_csv(cache_file, index_col=0)
@@ -127,19 +175,6 @@ class HistoricalDataManager:
                 except Exception as e:
                     logger.debug(f"Failed reading cache for {clean_sym}: {e}")
                     df = pd.DataFrame()
-
-            # 2. Try legacy date-based cache file if canonical does not exist
-            if df.empty:
-                legacy_files = sorted(self.cache_dir.glob(f"{clean_sym}_yf_*.csv"))
-                if legacy_files:
-                    try:
-                        df = pd.read_csv(legacy_files[-1], index_col=0)
-                        if not df.empty:
-                            df.index = pd.to_datetime(df.index)
-                            df = df.iloc[~df.index.duplicated(keep="last")].sort_index()
-                            df.to_csv(cache_file)
-                    except Exception as e:
-                        logger.debug(f"Failed reading legacy cache for {clean_sym}: {e}")
 
         # Ensure index is timezone-naive datetime and uniquely indexed
         if not df.empty:
@@ -153,11 +188,32 @@ class HistoricalDataManager:
 
         # If we have cached data, check delta needs
         if not df.empty:
+            # Backfill: the cache may start later than the requested window (e.g. it was first filled by a short
+            # request). Try at most once per symbol per day, since a stock may simply have listed later.
+            cached_min = df.index.min()
+            today_ist = datetime.now(IST).date()
+            if use_cache and req_start < cached_min - timedelta(days=10) and self._backfill_checked.get(clean_sym) != today_ist:
+                self._backfill_checked[clean_sym] = today_ist
+                older = self._download_yf_range(ticker, clean_sym, req_start, cached_min + timedelta(days=5))
+                if not older.empty and self.delta_is_consistent(df, older):
+                    df = pd.concat([older[older.index < cached_min], df]).sort_index()
+                    try:
+                        self.drop_incomplete_today(df).to_csv(cache_file)
+                    except Exception:
+                        pass
+
             cached_max = df.index.max()
 
-            # Only query delta if cached data is older than 7 calendar days (prevents weekend/holiday rate limit churn)
-            days_behind = (req_end.date() - cached_max.date()).days
-            if days_behind >= 7:
+            # Refresh whenever the cache lacks the most recent session inside the requested window
+            # (at most once per symbol per day, so holidays do not cause repeated downloads).
+            target_session = min(last_expected_session(datetime.now(IST)), pd.Timestamp(req_end.date()))
+            while target_session.weekday() >= 5:
+                target_session -= pd.Timedelta(days=1)
+            needs_delta = cached_max.date() < target_session.date()
+            if needs_delta and use_cache and self._delta_checked.get(clean_sym) == datetime.now(IST).date():
+                needs_delta = False
+            if needs_delta:
+                self._delta_checked[clean_sym] = datetime.now(IST).date()
                 try:
                     delta_start = cached_max - timedelta(days=1)
                     delta_df = self._download_yf_range(ticker, clean_sym, delta_start, req_end + timedelta(days=1))
@@ -165,25 +221,23 @@ class HistoricalDataManager:
                         delta_df.index = pd.to_datetime(delta_df.index)
                         if delta_df.index.tz is not None:
                             delta_df.index = delta_df.index.tz_localize(None)
-                        # Sanity check: Ensure delta close is not an absurd scale mismatch (>3x or <0.35x)
-                        last_cached_close = float(df["close"].iloc[-1])
-                        first_delta_close = float(delta_df["close"].iloc[0])
-                        if last_cached_close > 0 and (first_delta_close / last_cached_close < 0.35 or first_delta_close / last_cached_close > 3.0):
-                            logger.warning(f"Discarding corrupt delta for {clean_sym}: cached close={last_cached_close}, delta close={first_delta_close}")
+                        if not self.delta_is_consistent(df, delta_df):
+                            logger.warning(f"Discarding inconsistent delta for {clean_sym}: it does not match the cached prices.")
                         else:
                             combined = pd.concat([df, delta_df])
                             combined = combined[~combined.index.duplicated(keep="last")].sort_index()
                             df = combined
                             if use_cache:
                                 try:
-                                    df.to_csv(cache_file)
+                                    # Never persist a half-formed bar from an open session.
+                                    self.drop_incomplete_today(df).to_csv(cache_file)
                                 except Exception:
                                     pass
                 except Exception as e:
                     logger.debug(f"Delta fetch exception for {clean_sym}: {e}")
 
             # Sanitize and slice requested range
-            df = self.sanitize_price_series(df)
+            df = self.sanitize_price_series(self.drop_incomplete_today(df))
             sub_df = df[(df.index >= req_start) & (df.index <= req_end)].copy()
             if not sub_df.empty:
                 sub_df = sub_df[~sub_df.index.duplicated(keep="last")].sort_index()
@@ -196,10 +250,10 @@ class HistoricalDataManager:
         df = self._download_yf_range(ticker, clean_sym, req_start, req_end + timedelta(days=1))
 
         if df.empty:
-            logger.warning(f"No data returned for ticker {ticker}. Falling back to mock generator.")
-            df = self.generate_mock_ohlcv(clean_sym, from_date, to_date)
+            logger.warning(f"No data returned for ticker {ticker}; symbol skipped (no synthetic fallback).")
+            return pd.DataFrame()
 
-        df = self.sanitize_price_series(df)
+        df = self.sanitize_price_series(self.drop_incomplete_today(df))
         df = df[~df.index.duplicated(keep="last")].sort_index()
         if use_cache:
             try:
@@ -249,9 +303,9 @@ class HistoricalDataManager:
                     df = df[~df.index.duplicated(keep="last")].sort_index()
                 return sym, df
             except Exception as e:
-                logger.debug(f"Error fetching data for {sym}: {e}")
-                # Fallback directly to disk cache or mock generator
-                clean_s = sym.replace('.NS', '').replace('^', '').strip()
+                logger.warning(f"Error fetching data for {sym}: {e}")
+                # Fall back to the disk cache only; never to synthetic data.
+                clean_s = sym.replace('.NS', '').strip()
                 cache_file = self.cache_dir / f"{clean_s}_historical.csv"
                 if cache_file.exists():
                     try:
@@ -263,8 +317,7 @@ class HistoricalDataManager:
                             return sym, sub_cdf
                     except Exception:
                         pass
-                mdf = self.generate_mock_ohlcv(clean_s, from_date, to_date)
-                return sym, mdf
+                return sym, pd.DataFrame()
 
         raw_results = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, total)) as executor:
@@ -316,7 +369,8 @@ class HistoricalDataManager:
             # When no token or running offline/after-hours, use adjusted Yahoo Finance data
             if interval == "day":
                 return self.get_multi_decade_data(symbol, from_date, to_date, use_cache=use_cache)
-            return self.generate_mock_ohlcv(symbol, from_date, to_date, interval=interval)
+            logger.warning(f"No data source for {symbol} at interval '{interval}' without a Kite token.")
+            return pd.DataFrame()
 
         try:
             logger.info(f"Fetching historical data from Kite for {symbol} ({interval})")

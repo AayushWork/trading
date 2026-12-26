@@ -11,8 +11,8 @@ Designed for complete portability, risk-first execution, and seamless operation 
 ```mermaid
 flowchart TD
     subgraph MarketData [Data & Market Feed]
-        A1[Zerodha Kite WebSocket / KiteTicker] --> B[Data Ingestion Engine]
-        A2[Historical Candles API] --> B
+        A1[Yahoo Finance daily bars, cached in data_cache/] --> B[Data Ingestion Engine]
+        A2[Zerodha Kite API: orders, holdings, GTT] --> G
     end
 
     subgraph StrategyAndSignals [Strategy Layer]
@@ -53,9 +53,11 @@ flowchart TD
   - **Capital Allocation Cap:** Limits max capital deployed per stock (e.g., 25% max).
   - **Reward-to-Risk Validation:** Rejects trades with R:R ratio lower than target (e.g., min 1:2).
 - **Core Strategy Framework:**
-  - Pluggable strategy interface with `EMAMomentumBreakout` (combining 20/50/200 EMAs, RSI momentum filters, and ATR-based volatility stops).
+  - Pluggable strategy interface. Strategies: `ChampionshipPatternBreakout` (VCP breakout), `RelativeStrengthMomentum`, `EMAMomentumBreakout` (20/50/200 EMA, RSI, ATR stop), `FnODirectionalMomentum` (index futures, long/short). See the in-app Guide tab for exact rules.
+- **Monthly Momentum Rotation (dashboard tab):**
+  - Ranks the Nifty 500 by 12-1 month return, holds the top N (default 20) with no stops, and produces the sell/buy plan to run on the last trading day of the month. Paper execution only; live orders are placed manually from the plan. Its backtest on today's constituents is survivorship-biased: a point-in-time check suggests roughly 19–25% a year before tax with 35–45% drawdowns, not the higher headline figure.
 - **Event-Driven Backtester:**
-  - Fast simulation over historical OHLCV data with metrics: Win Rate, Profit Factor, Total Return %, Gross Profit/Loss, and Max Drawdown.
+  - Signals fill at the next bar's open. Results are net of Zerodha charges and per-financial-year STCG/LTCG tax; metrics: Win Rate, Profit Factor, CAGR, Max Drawdown, Sharpe.
 - **Observability & Alerts:**
   - Rotating structured file logs (`logs/trading.log`).
   - Telegram webhook notifications for instant order placement, stop-loss hits, and daily summaries.
@@ -89,6 +91,9 @@ Edit `.env` and fill in your Kite Connect API credentials:
 KITE_API_KEY=your_api_key_here
 KITE_API_SECRET=your_api_secret_here
 
+# Optional: paper (default) or live
+TRADING_MODE=paper
+
 # (Optional) Telegram Notifications
 TELEGRAM_BOT_TOKEN=your_bot_token
 TELEGRAM_CHAT_ID=your_chat_id
@@ -105,7 +110,7 @@ Launch the interactive web UI for multi-decade backtesting, candlestick charts, 
 ```bash
 streamlit run app.py
 ```
-*Opens automatically in your browser at `http://localhost:8501`.*
+*Opens automatically in your browser at `http://localhost:8500`.*
 
 ### 2. Run Interactive Authentication (For Live Mode)
 Zerodha access tokens are valid for one trading day. To authenticate and cache your daily token:

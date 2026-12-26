@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from typing import Dict, Any
+from datetime import datetime
+from typing import Dict, Any, Iterable, Tuple
 
 
 @dataclass
@@ -27,29 +28,39 @@ class TradeCharges:
 
 class IndianMarketChargesCalculator:
     """
-    Calculates exact regulatory charges, brokerage, and taxes matching Zerodha's fee structure (Post-Budget 2024/SEBI revisions):
+    Zerodha charges as published on https://zerodha.com/charges (verified Dec 2026, post Budget-2026 STT change).
     - Brokerage:
         - Equity Delivery (CNC): ₹0
-        - Equity Intraday (MIS): 0.03% or ₹20/order whichever is lower (Max ₹40 round-trip)
-        - FnO (Futures & Options): Flat ₹20 per executed order (₹40 round-trip)
-    - STT / CTT (Securities Transaction Tax):
-        - Delivery: 0.1% on Buy & 0.1% on Sell (0.1% of turnover)
-        - Equity Intraday: 0.025% on Sell side only
-        - Futures: 0.02% on Sell side turnover
-        - Options: 0.1% on Sell side premium turnover (revised from 0.0625%)
-    - Exchange Txn Charges (NSE):
-        - Equity: 0.00297% on turnover
-        - Futures: 0.00173% on turnover
-        - Options: 0.03503% on premium turnover
-    - GST: 18% on (Brokerage + Exchange Txn Charges + SEBI Charges)
-    - SEBI Turnover Charges: ₹10 per crore (0.0001% of turnover)
-    - Stamp Duty (Buy side only):
-        - Delivery: 0.015%
-        - Intraday: 0.003%
-        - Futures: 0.002%
-        - Options: 0.003%
-    - DP Charges (CDSL): ₹15.34 (₹13 + 18% GST) per sell debit per scrip per day (Delivery only)
+        - Equity Intraday and Futures: 0.03% or ₹20 per executed order, whichever is lower
+        - Options: flat ₹20 per executed order
+    - STT:
+        - Delivery: 0.1% on buy and sell
+        - Intraday: 0.025% on sell
+        - Futures: 0.05% on sell (from 1 Apr 2026)
+        - Options: 0.15% on sell premium (from 1 Apr 2026)
+    - NSE transaction charges: equity 0.00307%, futures 0.00183%, options 0.03553% (premium)
+    - GST: 18% on (brokerage + SEBI charges + transaction charges)
+    - SEBI: ₹10 per crore
+    - Stamp duty (buy side): delivery 0.015%, intraday 0.003%, futures 0.002%, options 0.003%
+    - DP charges: ₹15.34 per scrip on every delivery sell (₹3.5 CDSL + ₹9.5 Zerodha + ₹2.34 GST)
     """
+
+    EQUITY_TXN_RATE = 0.0000307
+    FUTURES_TXN_RATE = 0.0000183
+    OPTIONS_TXN_RATE = 0.0003553
+    FUTURES_STT_RATE = 0.0005
+    OPTIONS_STT_RATE = 0.0015
+    DP_CHARGE = 15.34
+
+    # Capital gains (Finance Act 2024): STCG 20%, LTCG 12.5% above ₹1.25 lakh per financial year.
+    LTCG_RATE = 0.125
+    LTCG_EXEMPTION = 125000.0
+    LTCG_HOLDING_DAYS = 365
+
+    @staticmethod
+    def _per_order_brokerage(value: float) -> float:
+        """0.03% or ₹20 per executed order, whichever is lower."""
+        return min(20.0, value * 0.0003)
 
     @staticmethod
     def calculate_trade_charges(
@@ -59,54 +70,35 @@ class IndianMarketChargesCalculator:
         is_options: bool = False,
         is_intraday: bool = False,
     ) -> TradeCharges:
+        cls = IndianMarketChargesCalculator
         turnover = buy_value + sell_value
 
         if is_options:
-            # Options: Flat ₹20/order = ₹40 round-trip
             brokerage = 40.0
-            # STT: 0.1% on sell side premium
-            stt = round(sell_value * 0.001, 2)
-            # Exchange charge (NSE Options): 0.03503% on premium turnover
-            exchange_txn = round(turnover * 0.0003503, 2)
-            # Stamp duty: 0.003% on buy side
+            stt = round(sell_value * cls.OPTIONS_STT_RATE, 2)
+            exchange_txn = round(turnover * cls.OPTIONS_TXN_RATE, 2)
             stamp_duty = round(buy_value * 0.00003, 2)
             dp_charges = 0.0
         elif is_fno:
-            # Futures: Flat ₹20/order = ₹40 round-trip
-            brokerage = 40.0
-            # STT: 0.02% on sell side turnover
-            stt = round(sell_value * 0.0002, 2)
-            # Exchange charge (NSE Futures): 0.00173% on turnover
-            exchange_txn = round(turnover * 0.0000173, 2)
-            # Stamp duty: 0.002% on buy side
+            brokerage = cls._per_order_brokerage(buy_value) + cls._per_order_brokerage(sell_value)
+            stt = round(sell_value * cls.FUTURES_STT_RATE, 2)
+            exchange_txn = round(turnover * cls.FUTURES_TXN_RATE, 2)
             stamp_duty = round(buy_value * 0.00002, 2)
             dp_charges = 0.0
         elif is_intraday:
-            # Intraday: 0.03% or ₹20/order (₹40 cap)
-            brokerage = min(40.0, turnover * 0.0003)
-            # STT: 0.025% on sell side
+            brokerage = cls._per_order_brokerage(buy_value) + cls._per_order_brokerage(sell_value)
             stt = round(sell_value * 0.00025, 2)
-            # Exchange charge: 0.00297%
-            exchange_txn = round(turnover * 0.0000297, 2)
-            # Stamp duty: 0.003% on buy side
+            exchange_txn = round(turnover * cls.EQUITY_TXN_RATE, 2)
             stamp_duty = round(buy_value * 0.00003, 2)
             dp_charges = 0.0
         else:
-            # Equity Delivery (CNC): ₹0 Brokerage
             brokerage = 0.0
-            # STT: 0.1% on buy AND 0.1% on sell (0.1% of turnover)
-            stt = round((buy_value + sell_value) * 0.001, 2)
-            # Exchange charge (NSE Equity): 0.00297%
-            exchange_txn = round(turnover * 0.0000297, 2)
-            # Stamp duty: 0.015% on buy side
+            stt = round(turnover * 0.001, 2)
+            exchange_txn = round(turnover * cls.EQUITY_TXN_RATE, 2)
             stamp_duty = round(buy_value * 0.00015, 2)
-            # CDSL DP charges: ₹15.34 per delivery sell transaction
-            dp_charges = 15.34 if sell_value > 0 else 0.0
+            dp_charges = cls.DP_CHARGE if sell_value > 0 else 0.0
 
-        # SEBI charges: ₹10 per crore (0.0001%)
         sebi_charges = round(turnover * 0.000001, 2)
-
-        # GST: 18% on (Brokerage + Exchange Txn Charges + SEBI Charges)
         gst = round((brokerage + exchange_txn + sebi_charges) * 0.18, 2)
 
         return TradeCharges(
@@ -123,12 +115,41 @@ class IndianMarketChargesCalculator:
     def calculate_tax(
         net_profit_before_tax: float,
         is_fno: bool = False,
-        equity_stcg_rate: float = 0.20,  # 20% Short Term Capital Gains
-        fno_income_tax_rate: float = 0.30,  # 30% Non-speculative business income
+        equity_stcg_rate: float = 0.20,
+        fno_income_tax_rate: float = 0.30,
     ) -> float:
-        """Calculates tax on net realized gains (no tax on net losses)."""
+        """Flat tax on net realized gains (no tax on net losses). FnO is business income; equity uses STCG rate."""
         if net_profit_before_tax <= 0:
             return 0.0
 
         rate = fno_income_tax_rate if is_fno else equity_stcg_rate
         return round(net_profit_before_tax * rate, 2)
+
+    @staticmethod
+    def calculate_equity_tax(
+        realized_trades: Iterable[Tuple[datetime, int, float]],
+        stcg_rate: float = 0.20,
+        ltcg_rate: float = LTCG_RATE,
+        ltcg_exemption: float = LTCG_EXEMPTION,
+    ) -> float:
+        """
+        Equity delivery tax per financial year (Apr-Mar) from (exit_date, holding_days, net_pnl) tuples.
+        Holdings over 365 days are LTCG (12.5% above the yearly exemption); the rest are STCG.
+        A short-term loss offsets long-term gains; a long-term loss offsets only long-term gains.
+        Loss carry-forward across years and cess/surcharge are not modelled.
+        """
+        cls = IndianMarketChargesCalculator
+        by_fy: Dict[int, Dict[str, float]] = {}
+        for exit_date, holding_days, net_pnl in realized_trades:
+            fy = exit_date.year if exit_date.month >= 4 else exit_date.year - 1
+            bucket = by_fy.setdefault(fy, {"st": 0.0, "lt": 0.0})
+            bucket["lt" if holding_days > cls.LTCG_HOLDING_DAYS else "st"] += net_pnl
+
+        total_tax = 0.0
+        for bucket in by_fy.values():
+            st, lt = bucket["st"], bucket["lt"]
+            if st < 0 < lt:
+                lt = max(lt + st, 0.0)
+                st = 0.0
+            total_tax += max(st, 0.0) * stcg_rate + max(lt - ltcg_exemption, 0.0) * ltcg_rate
+        return round(total_tax, 2)

@@ -11,23 +11,20 @@ logger = get_logger("strategy.pattern_breakout")
 
 class ChampionshipPatternBreakout(BaseStrategy):
     """
-    US Investing Championship 2-Way Pattern Recognition & Breakout Anticipation Strategy.
-    Combines Mark Minervini's Volatility Contraction Pattern (VCP), Kristjan Qullamaggie's 
-    High Tight Flag / Consolidation Breakouts, and Oliver Kell's EMA Wedge & 2-Way Shorting.
+    Long-only Volatility Contraction Pattern (VCP) breakout, after Mark Minervini's trend template.
 
-    Features:
-    1. Bullish VCP Breakout (Long):
-       - Stage 2 Uptrend: Close > 50 EMA > 200 EMA
-       - Volatility Compression: 5-day range is tight (< 65% of 20-day ATR)
-       - Volume Dry-Up: Recent volume < 50-day average volume (exhaustion of overhead sellers)
-       - Breakout Trigger: Crosses 10-day pivot high
-       - Asymmetric Stop Loss: Tightly anchored beneath the contraction base (3-5% risk)
+    ENTRY (all must hold on the signal bar, computed on the daily close):
+      1. Stage 2 uptrend:  Close > 50 EMA > 200 EMA, and the 200 EMA is higher than 20 bars ago.
+      2. Leadership:       Close within 25% of its 52-week high and at least 30% above its 52-week low.
+      3. Pivot breakout:   Close crosses above the prior 10-day high.
+      4. Contraction:      The bar before the breakout had 5-day ATR <= `vcp_atr_compression_ratio` x 20-day ATR.
+      5. Volume dry-up:    Average volume of the 5 bars before the breakout <= `volume_dryup_threshold` x 50-day average.
+      6. Volume surge:     Breakout-bar volume >= `breakout_volume_ratio` x 50-day average.
+    STOP:  1.8 x 20-day ATR below the signal close (ATR-based, not a fixed 3-5%).
+    EXIT:  Close back below the 50 EMA (SELL signal). No profit target; the broker's trailing stop rides trends.
 
-    2. Bearish Distribution Breakdown (Short / FnO Hedge):
-       - Stage 4 Downtrend: Close < 50 EMA < 200 EMA
-       - Bear Flag / Weak Bounce into declining 20/50 EMA
-       - Breakdown Trigger: Breaks below 10-day pivot support low with volume expansion
-       - Stop Loss: Anchored above the declining 20 EMA
+    Not implemented: Minervini's RS-rank >= 70 (needs a universe), Qullamaggie's prior 30-100% run filter and
+    10/20 EMA trailing exit, and any short side.
     """
 
     def __init__(self, params: Optional[Dict[str, Any]] = None):
@@ -37,9 +34,13 @@ class ChampionshipPatternBreakout(BaseStrategy):
             "slow_ema": 50,
             "trend_ema": 200,
             "vcp_pivot_window": 10,
-            "vcp_atr_compression_ratio": 0.70,  # 5-day ATR / 20-day ATR < 0.70
-            "volume_dryup_threshold": 0.85,      # Vol < 85% of 50-day MA
-            "atr_multiplier_trail": 2.5,
+            "vcp_atr_compression_ratio": 0.70,  # 5-day ATR / 20-day ATR on the bar before breakout
+            "volume_dryup_threshold": 0.85,      # 5-bar avg volume before breakout / 50-day avg volume
+            "breakout_volume_ratio": 1.4,        # breakout-bar volume / 50-day avg volume
+            "max_off_high_pct": 0.25,            # close must be within 25% of the 52-week high
+            "min_above_low_pct": 0.30,           # close must be >= 30% above the 52-week low
+            "trend_rising_bars": 20,             # 200 EMA must be rising over this many bars
+            "atr_stop_multiplier": 1.8,
         }
         if params:
             default_params.update(params)
@@ -78,150 +79,115 @@ class ChampionshipPatternBreakout(BaseStrategy):
         df["pivot_high"] = df["high"].shift(1).rolling(window=pivot_w).max()
         df["pivot_low"] = df["low"].shift(1).rolling(window=pivot_w).min()
 
-        # Bollinger Band Squeeze (Bandwidth contraction)
+        # 52-week range for the leadership filter
+        df["high_52w"] = df["high"].rolling(window=252, min_periods=120).max()
+        df["low_52w"] = df["low"].rolling(window=252, min_periods=120).min()
+
+        # Bollinger Band width (informational)
         bb_mid = df["close"].rolling(20).mean()
         bb_std = df["close"].rolling(20).std()
         df["bb_width"] = (bb_std * 2) / bb_mid.replace(0, np.nan)
 
         return df
 
+    def _entry_mask(self, d: pd.DataFrame) -> pd.Series:
+        """Boolean series: True on every bar where all VCP entry rules hold. NaN inputs evaluate to False."""
+        p = self.params
+        close = d["close"]
+        slow = d[f"ema_{p['slow_ema']}"]
+        trend = d[f"ema_{p['trend_ema']}"]
+
+        stage_2 = (close > slow) & (slow > trend) & (trend > trend.shift(p["trend_rising_bars"]))
+        leadership = (close >= (1.0 - p["max_off_high_pct"]) * d["high_52w"]) & (
+            close >= (1.0 + p["min_above_low_pct"]) * d["low_52w"]
+        )
+        breakout = (close.shift(1) <= d["pivot_high"]) & (close > d["pivot_high"])
+        contraction = d["atr_ratio"].shift(1) <= p["vcp_atr_compression_ratio"]
+        dry_up = (d["volume"].shift(1).rolling(5).mean() / d["vol_sma_50"].shift(1).replace(0, np.nan)) <= p[
+            "volume_dryup_threshold"
+        ]
+        surge = d["vol_ratio"] >= p["breakout_volume_ratio"]
+        return (stage_2 & leadership & breakout & contraction & dry_up & surge & (d["atr_20"] > 0)).fillna(False)
+
+    def _buy_signal(self, d: pd.DataFrame, i: int, symbol: str) -> Optional[TradeSignal]:
+        close = float(d["close"].iloc[i])
+        atr_20 = float(d["atr_20"].iloc[i])
+        stop_loss = round(close - self.params["atr_stop_multiplier"] * atr_20, 2)
+        if stop_loss >= close:
+            return None
+        ts = d.index[i]
+        pivot_high = float(d["pivot_high"].iloc[i])
+        return TradeSignal(
+            symbol=symbol,
+            signal_type=SignalType.BUY,
+            entry_price=round(close, 2),
+            stop_loss=stop_loss,
+            target_price=0.0,  # Open-ended: trailing stop rides the trend
+            timestamp=ts if isinstance(ts, datetime) else pd.to_datetime(ts),
+            reason=(
+                f"VCP breakout (Pivot ₹{pivot_high:.2f}, ATR squeeze {float(d['atr_ratio'].iloc[i - 1]):.2f}, "
+                f"Vol {float(d['vol_ratio'].iloc[i]):.1f}x)"
+            ),
+            metadata={
+                "pivot_high": pivot_high,
+                "pivot_low": float(d["pivot_low"].iloc[i]),
+                "atr": atr_20,
+            },
+        )
+
+    def _exit_signal(self, d: pd.DataFrame, i: int, symbol: str) -> TradeSignal:
+        ts = d.index[i]
+        return TradeSignal(
+            symbol=symbol,
+            signal_type=SignalType.SELL,
+            entry_price=round(float(d["close"].iloc[i]), 2),
+            stop_loss=0.0,
+            target_price=0.0,
+            timestamp=ts if isinstance(ts, datetime) else pd.to_datetime(ts),
+            reason="Stage 2 Trend Breakdown below 50 EMA",
+        )
+
+    def _exit_mask(self, d: pd.DataFrame) -> pd.Series:
+        slow = d[f"ema_{self.params['slow_ema']}"]
+        return ((d["close"] < slow) & (d["close"].shift(1) >= slow.shift(1))).fillna(False)
+
     def generate_signal(self, df: pd.DataFrame, symbol: str) -> Optional[TradeSignal]:
-        if "pivot_high" in df.columns:
+        if "pivot_high" in df.columns and "high_52w" in df.columns:
             if len(df) < 2:
                 return None
-            df_ind = df
+            d = df
         else:
-            min_bars = max(self.params["trend_ema"], 60)
-            if len(df) < min_bars:
+            if len(df) < max(self.params["trend_ema"], 60):
                 return None
-            df_ind = self.calculate_indicators(df)
-        latest = df_ind.iloc[-1]
-        prev = df_ind.iloc[-2]
+            d = self.calculate_indicators(df)
 
-        close = float(latest["close"])
-        prev_close = float(prev["close"])
-        fast_ema = float(latest[f"ema_{self.params['fast_ema']}"])
-        mid_ema = float(latest[f"ema_{self.params['mid_ema']}"])
-        slow_ema = float(latest[f"ema_{self.params['slow_ema']}"])
-        trend_ema = float(latest[f"ema_{self.params['trend_ema']}"])
-
-        pivot_high = float(latest["pivot_high"])
-        pivot_low = float(latest["pivot_low"])
-        atr_ratio = float(latest["atr_ratio"]) if not np.isnan(latest["atr_ratio"]) else 1.0
-        prev_atr_ratio = float(prev["atr_ratio"]) if not np.isnan(prev["atr_ratio"]) else 1.0
-        vol_ratio = float(latest["vol_ratio"]) if not np.isnan(latest["vol_ratio"]) else 1.0
-        prev_vol_ratio = float(prev["vol_ratio"]) if not np.isnan(prev["vol_ratio"]) else 1.0
-        atr_20 = float(latest["atr_20"]) if not np.isnan(latest["atr_20"]) else (0.02 * close)
-
-        timestamp = latest.name if isinstance(latest.name, datetime) else datetime.now()
-
-        # ----------------------------------------------------------------------
-        # 1. BULLISH VCP & HIGH TIGHT FLAG BREAKOUT (LONG)
-        # ----------------------------------------------------------------------
-        # a) Minervini Stage 2 Uptrend: Price > 200 EMA, and 20 EMA > 50 EMA
-        is_stage_2 = (close > trend_ema) and (mid_ema > slow_ema)
-        
-        # b) Breakout Trigger: Price crosses above the 10-day Pivot High or bounces above 20 EMA
-        is_breakout = (prev_close <= pivot_high) and (close > pivot_high)
-
-        if is_stage_2 and is_breakout and atr_20 > 0:
-            stop_loss = round(close - (1.8 * atr_20), 2)
-            if stop_loss < close:
-                return TradeSignal(
-                    symbol=symbol,
-                    signal_type=SignalType.BUY,
-                    entry_price=round(close, 2),
-                    stop_loss=stop_loss,
-                    target_price=0.0,  # Open-ended trailing for multi-bagger runs
-                    timestamp=timestamp,
-                    reason=f"Championship VCP & HTF Breakout (Pivot ₹{pivot_high:.2f}, ATR Squeeze={atr_ratio:.2f})",
-                    metadata={"pivot_high": pivot_high, "pivot_low": pivot_low, "atr": atr_20},
-                )
-
-        # ----------------------------------------------------------------------
-        # 2. QULLAMAGGIE / MINERVINI STAGE 2 TREND EXIT (CLOSE BELOW 50 EMA)
-        # ----------------------------------------------------------------------
-        if close < slow_ema and prev_close >= float(prev[f"ema_{self.params['slow_ema']}"]):
-            return TradeSignal(
-                symbol=symbol,
-                signal_type=SignalType.SELL,
-                entry_price=round(close, 2),
-                stop_loss=0.0,
-                target_price=0.0,
-                timestamp=timestamp,
-                reason="Stage 2 Trend Breakdown below 50 EMA",
-            )
-
+        last = len(d) - 1
+        if bool(self._entry_mask(d).iloc[last]):
+            sig = self._buy_signal(d, last, symbol)
+            if sig:
+                return sig
+        if bool(self._exit_mask(d).iloc[last]):
+            return self._exit_signal(d, last, symbol)
         return None
 
     def generate_signals_vectorized(self, df: pd.DataFrame, symbol: str) -> Dict[Any, TradeSignal]:
-        """Vectorized signal generation for the entire time series."""
-        df_ind = self.calculate_indicators(df) if "pivot_high" not in df.columns else df
-        if len(df_ind) < 2:
+        """Signals for the whole series; identical rules to `generate_signal`."""
+        d = self.calculate_indicators(df) if "high_52w" not in df.columns else df
+        if len(d) < 2:
             return {}
 
-        close = df_ind["close"].values
-        prev_close = df_ind["close"].shift(1).values
-        fast_p = self.params["fast_ema"]
-        mid_p = self.params["mid_ema"]
-        slow_p = self.params["slow_ema"]
-        trend_p = self.params["trend_ema"]
-
-        fast_ema = df_ind[f"ema_{fast_p}"].values
-        mid_ema = df_ind[f"ema_{mid_p}"].values
-        slow_ema = df_ind[f"ema_{slow_p}"].values
-        prev_slow_ema = df_ind[f"ema_{slow_p}"].shift(1).values
-        trend_ema = df_ind[f"ema_{trend_p}"].values
-
-        pivot_high = df_ind["pivot_high"].values
-        pivot_low = df_ind["pivot_low"].values
-        atr_ratio = df_ind["atr_ratio"].fillna(1.0).values
-        atr_20 = df_ind["atr_20"].fillna(0.02 * df_ind["close"]).values
-        timestamps = df_ind.index
-
-        # Bullish Stage 2 Breakout
-        is_stage_2 = (close > trend_ema) & (mid_ema > slow_ema)
-        is_breakout = (prev_close <= pivot_high) & (close > pivot_high)
-        buy_mask = is_stage_2 & is_breakout & (atr_20 > 0)
-
-        # Minervini / Qullamaggie Trend Exit: Close below 50 EMA
-        exit_mask = (close < slow_ema) & (prev_close >= prev_slow_ema)
-
-        signals = {}
-        for i in np.where(buy_mask)[0]:
+        signals: Dict[Any, TradeSignal] = {}
+        for i in np.where(self._entry_mask(d).values)[0]:
             if i < 30:
                 continue
-            c_val = float(close[i])
-            a_val = float(atr_20[i])
-            sl = round(c_val - (1.8 * a_val), 2)
-            if sl < c_val:
-                dt = timestamps[i]
-                signals[dt] = TradeSignal(
-                    symbol=symbol,
-                    signal_type=SignalType.BUY,
-                    entry_price=round(c_val, 2),
-                    stop_loss=sl,
-                    target_price=0.0,
-                    timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
-                    reason=f"Championship VCP & HTF Breakout (Pivot ₹{pivot_high[i]:.2f}, ATR Squeeze={atr_ratio[i]:.2f})",
-                    metadata={"pivot_high": float(pivot_high[i]), "pivot_low": float(pivot_low[i]), "atr": a_val},
-                )
+            sig = self._buy_signal(d, int(i), symbol)
+            if sig:
+                signals[d.index[i]] = sig
 
-        for i in np.where(exit_mask)[0]:
+        for i in np.where(self._exit_mask(d).values)[0]:
             if i < 30:
                 continue
-            dt = timestamps[i]
-            if dt not in signals:
-                c_val = float(close[i])
-                signals[dt] = TradeSignal(
-                    symbol=symbol,
-                    signal_type=SignalType.SELL,
-                    entry_price=round(c_val, 2),
-                    stop_loss=0.0,
-                    target_price=0.0,
-                    timestamp=dt if isinstance(dt, datetime) else pd.to_datetime(dt),
-                    reason=f"Stage 2 Trend Breakdown below 50 EMA",
-                    metadata={"pivot_high": float(pivot_high[i]), "pivot_low": float(pivot_low[i]), "atr": float(atr_20[i])},
-                )
+            if d.index[i] not in signals:
+                signals[d.index[i]] = self._exit_signal(d, int(i), symbol)
 
         return signals

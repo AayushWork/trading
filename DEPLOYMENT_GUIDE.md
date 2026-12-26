@@ -49,17 +49,16 @@ Create a file named `.env` in the root folder (or edit existing):
 ```env
 KITE_API_KEY=your_zerodha_api_key
 KITE_API_SECRET=your_zerodha_api_secret
-KITE_REDIRECT_URL=http://127.0.0.1:5000/callback
-EXECUTION_MODE=paper
-INITIAL_CAPITAL=100000.0
-MAX_OPEN_POSITIONS=3
+TRADING_MODE=paper
 ```
+Register `http://127.0.0.1:5000/callback` as the redirect URL in the Kite developer console (the app listens on port 5000 for the login redirect).
+Capital, slots and risk limits are set in `config/settings.yaml` or in the dashboard's "Capital Sizing" section; they are not read from `.env`.
 
 ### Step 6: Launch the App
 ```bash
 python3 start_dashboard.py
 ```
-Open **`http://localhost:8506`** in your browser.
+Open **`http://localhost:8500`** in your browser.
 
 ---
 
@@ -102,17 +101,16 @@ Create a `.env` file in the project folder with:
 ```env
 KITE_API_KEY=your_zerodha_api_key
 KITE_API_SECRET=your_zerodha_api_secret
-KITE_REDIRECT_URL=http://127.0.0.1:5000/callback
-EXECUTION_MODE=paper
-INITIAL_CAPITAL=100000.0
-MAX_OPEN_POSITIONS=3
+TRADING_MODE=paper
 ```
+Register `http://127.0.0.1:5000/callback` as the redirect URL in the Kite developer console (the app listens on port 5000 for the login redirect).
+Capital, slots and risk limits are set in `config/settings.yaml` or in the dashboard's "Capital Sizing" section; they are not read from `.env`.
 
 ### Step 6: Launch the App
 ```cmd
 python start_dashboard.py
 ```
-Open **`http://localhost:8506`** in your browser.
+Open **`http://localhost:8500`** in your browser.
 
 ---
 
@@ -122,29 +120,29 @@ Open **`http://localhost:8506`** in your browser.
 sequenceDiagram
     autonumber
     actor You as You
-    participant Dashboard as Web Dashboard (Port 8506)
+    participant Dashboard as Web Dashboard (Port 8500)
     participant Zerodha as Official Zerodha Kite Portal
     participant Bot as Autonomous Execution Engine
     
-    You->>Dashboard: Open http://localhost:8506 at 9:05 AM
+    You->>Dashboard: Open http://localhost:8500 at 9:05 AM
     You->>Dashboard: Click "1-Click Login to Zerodha Kite"
     Dashboard->>Zerodha: Opens official login window
     You->>Zerodha: Enter Password & Phone OTP securely
     Zerodha-->>Dashboard: Daily session cached in .token_cache.json
-    You->>Dashboard: Click "Run Watchlist Scan & Execute Entries" at 9:20 AM
-    Dashboard->>Bot: Scans Nifty 500, deploys 3 slots, attaches Cloud GTT Stop-Losses
+    You->>Dashboard: Run the watchlist scan and approve buys at 9:20 AM
+    Dashboard->>Bot: Scans the basket, deploys up to 3 slots, attaches Cloud GTT Stop-Losses
     You-->>Dashboard: Close tab / go about your day!
 ```
 
 1. **9:05 AM — Authenticate for Today**:
-   - In the sidebar, select **"⚡ Zerodha Live Execution & Bot Control"**.
+   - Open the **"⚡ Zerodha Trading Terminal"** tab.
    - Click the orange **`🔗 1-Click Login to Zerodha Kite (Official Portal)`** button.
    - Enter your Zerodha password & mobile OTP on Zerodha's official site.
    - You will see: *"✅ Zerodha Kite Authentication Successful!"*.
 2. **9:20 AM — Scan & Execute**:
    - Choose **`Paper Simulation`** (practice) or **`Live Kite Connect`** (real capital).
-   - Click **`▶ Run Watchlist Scan & Execute Entries`**.
-   - The bot scans all 500 NSE stocks, sizes up to 3 positions (~₹33,333 each on ₹1 Lakh), places CNC buy orders, and attaches **GTT Stop-Losses directly on Zerodha cloud servers**.
+   - Click **`🔍 Run Watchlist Scan`**, review the sized orders, then approve with **`⚡ 1-Click Buy`** (or buy a single setup).
+   - The scan covers the selected basket (default: the Nifty 500 list), ranks signals by 63-day return, sizes up to 3 positions (~₹33,333 each on ₹1 Lakh), places CNC buy orders, and attaches **GTT Stop-Losses directly on Zerodha cloud servers**.
 3. **Close the Browser**:
    - Zerodha's exchange servers hold your stop-loss. If price drops, Zerodha executes the exit and sends an SMS/notification to your phone.
 
@@ -154,10 +152,10 @@ sequenceDiagram
 
 | Action | Command (Mac / Linux) | Command (Windows) |
 | :--- | :--- | :--- |
-| **Start on Default Port (8506)** | `python3 start_dashboard.py` | `python start_dashboard.py` |
-| **Start on Custom Port (e.g. 8500)** | `python3 start_dashboard.py 8500` | `python start_dashboard.py 8500` |
+| **Start on Default Port (8500)** | `python3 start_dashboard.py` | `python start_dashboard.py` |
+| **Start on Custom Port (e.g. 8501)** | `python3 start_dashboard.py 8501` | `python start_dashboard.py 8501` |
 | **Run Unit Test Suite** | `pytest` | `pytest` |
-| **Clean Up Stale Ports** | `python3 -c "from src.utils.port_cleaner import cleanup_ports; cleanup_ports()"` | `python -c "from src.utils.port_cleaner import cleanup_ports; cleanup_ports()"` |
+| **Clean Up Stale Dashboard Processes** | `python3 -c "from src.utils.port_cleaner import cleanup_ports; cleanup_ports()"` | `python -c "from src.utils.port_cleaner import cleanup_ports; cleanup_ports()"` |
 
 ---
 
@@ -170,4 +168,4 @@ sequenceDiagram
 **No.** Zerodha allows the Static IP field in the Developer Console to be left completely blank. The bot works across Home Wi-Fi, Office Wi-Fi, and Mobile Hotspots seamlessly.
 
 ### 3. How do I switch from Paper Trading to Real Money?
-In the **"⚡ Zerodha Live Execution & Bot Control"** tab, toggle the radio button from **`Paper Simulation`** to **`Live Kite Connect (Real NSE Orders)`**.
+In the **"⚡ Zerodha Trading Terminal"** tab, toggle the radio button from **`Paper Simulation`** to **`Live Kite Connect (Real NSE Orders)`**.

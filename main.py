@@ -87,6 +87,8 @@ def run_backtest(days: int = 180):
     print("BACKTEST PERFORMANCE REPORT")
     print("=" * 60)
     for k, v in results.items():
+        if k in ("equity_df", "equity_curve", "trades_list"):
+            continue
         key_str = k.replace("_", " ").title()
         if "Pct" in key_str or "Rate" in key_str:
             print(f"  {key_str:<28}: {v}%")
