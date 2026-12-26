@@ -237,8 +237,8 @@ st.sidebar.header("🎯 Strategy & Market Universe")
 selected_strat_name = st.sidebar.selectbox(
     "Active Strategy Engine",
     [
-        "👑 US Investing Champions: Minervini VCP & Breakout Anticipation (25-35%+ CAGR)",
-        "🚀 High-Alpha Relative Strength Momentum (Target 25-35%+ CAGR)",
+        "🚀 High-Alpha Relative Strength Momentum (Target 40-50%+ CAGR - Top Ranked)",
+        "👑 US Investing Champions: Minervini VCP & Stage 2 Breakout (25-35%+ CAGR)",
         "⚡ Nifty/BankNifty 2-Way FnO Trend (Long & Short)",
         "🛡️ Conservative Swing Breakout (Low Drawdown)",
     ],
