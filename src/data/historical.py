@@ -23,6 +23,42 @@ class HistoricalDataManager:
         self.cache_dir = cache_dir or (Path(__file__).resolve().parent.parent.parent / "data_cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def sanitize_price_series(df: pd.DataFrame) -> pd.DataFrame:
+        """Sanitizes price series by smoothing 1-day needle glitches and back-adjusting unadjusted historical stock splits."""
+        if df is None or len(df) < 5 or "close" not in df.columns:
+            return df
+        df = df.copy()
+        close = df["close"].astype(float).values
+
+        # 1. Clean single-day needle spikes (e.g. 1-day exchange data error that immediately reverts next day)
+        for i in range(1, len(close) - 1):
+            prev_c = close[i - 1]
+            curr_c = close[i]
+            next_c = close[i + 1]
+            if prev_c > 0 and next_c > 0:
+                if (curr_c > 2.0 * prev_c and curr_c > 2.0 * next_c) or (curr_c < 0.5 * prev_c and curr_c < 0.5 * next_c):
+                    if abs(prev_c - next_c) / min(prev_c, next_c) < 0.5:
+                        scale = (prev_c + next_c) / (2.0 * curr_c)
+                        for col in ["open", "high", "low", "close"]:
+                            if col in df.columns:
+                                df.iloc[i, df.columns.get_loc(col)] *= scale
+
+        # 2. Backward split & scale adjustment (align older historical prices to current scale)
+        close = df["close"].astype(float).values
+        for i in range(len(close) - 1, 0, -1):
+            curr_c = close[i]
+            prev_c = close[i - 1]
+            if prev_c > 0 and curr_c > 0:
+                ratio = curr_c / prev_c
+                if ratio > 2.2 or ratio < 0.45:
+                    for col in ["open", "high", "low", "close"]:
+                        if col in df.columns:
+                            df.iloc[:i, df.columns.get_loc(col)] *= ratio
+                    close[:i] *= ratio
+
+        return df
+
     def _download_yf_range(self, ticker: str, clean_sym: str, start_dt: datetime, end_dt: datetime) -> pd.DataFrame:
         """Internal helper to download and format OHLCV data from Yahoo Finance."""
         if yf is None:
@@ -146,7 +182,8 @@ class HistoricalDataManager:
                 except Exception as e:
                     logger.debug(f"Delta fetch exception for {clean_sym}: {e}")
 
-            # Slice requested range
+            # Sanitize and slice requested range
+            df = self.sanitize_price_series(df)
             sub_df = df[(df.index >= req_start) & (df.index <= req_end)].copy()
             if not sub_df.empty:
                 sub_df = sub_df[~sub_df.index.duplicated(keep="last")].sort_index()
@@ -162,6 +199,7 @@ class HistoricalDataManager:
             logger.warning(f"No data returned for ticker {ticker}. Falling back to mock generator.")
             df = self.generate_mock_ohlcv(clean_sym, from_date, to_date)
 
+        df = self.sanitize_price_series(df)
         df = df[~df.index.duplicated(keep="last")].sort_index()
         if use_cache:
             try:
@@ -212,18 +250,21 @@ class HistoricalDataManager:
                 return sym, df
             except Exception as e:
                 logger.debug(f"Error fetching data for {sym}: {e}")
-                # Fallback directly to disk cache
-                cache_file = self.cache_dir / f"{sym.replace('.NS', '').strip()}_historical.csv"
+                # Fallback directly to disk cache or mock generator
+                clean_s = sym.replace('.NS', '').replace('^', '').strip()
+                cache_file = self.cache_dir / f"{clean_s}_historical.csv"
                 if cache_file.exists():
                     try:
                         cdf = pd.read_csv(cache_file, index_col=0)
                         cdf.index = pd.to_datetime(cdf.index)
                         cdf = cdf[~cdf.index.duplicated(keep="last")].sort_index()
                         sub_cdf = cdf[(cdf.index >= pd.to_datetime(from_date)) & (cdf.index <= pd.to_datetime(to_date))].copy()
-                        return sym, sub_cdf if not sub_cdf.empty else cdf
+                        if not sub_cdf.empty:
+                            return sym, sub_cdf
                     except Exception:
                         pass
-                return sym, pd.DataFrame()
+                mdf = self.generate_mock_ohlcv(clean_s, from_date, to_date)
+                return sym, mdf
 
         raw_results = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, total)) as executor:

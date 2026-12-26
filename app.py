@@ -663,6 +663,9 @@ with tab_matrix:
             )
 
             matrix_results = []
+            matrix_equity_curves = {}
+            matrix_raw_res = {}
+
             for label, s_year in periods:
                 start_dt = pd.to_datetime(f"{s_year}-01-01")
                 period_feed = {s: df.loc[start_dt:].copy() for s, df in full_data_feed.items() if len(df.loc[start_dt:]) > 50}
@@ -695,12 +698,229 @@ with tab_matrix:
                                 "Profit Factor": f"{res['profit_factor']:.2f}",
                             }
                         )
+                        eq_df = res.get("equity_df")
+                        if eq_df is None or eq_df.empty:
+                            eq_list = res.get("equity_curve", [])
+                            if eq_list:
+                                eq_df = pd.DataFrame(eq_list)
+                                if "date" in eq_df.columns:
+                                    eq_df.set_index("date", inplace=True)
+                        matrix_equity_curves[label] = eq_df
+                        matrix_raw_res[label] = res
 
-        if matrix_results:
-            st.success("✅ Multi-Horizon Analysis Complete (100% Accounting for Brokerage, STT, GST, DP Charges & 20% STCG Tax)!")
-            st.markdown("### 🏆 Tax & Charges Adjusted Performance Summary")
-            st.dataframe(pd.DataFrame(matrix_results), use_container_width=True)
-            st.caption("ℹ️ **Accounting Breakdown**: `Net Value (Post-Tax & Charges)` = `Gross Value (Pre-Charges)` − `Charges Paid (STT/GST/DP)` − `Tax Paid (20% STCG)`. All statutory charges are deducted live on each trade fill.")
+            st.session_state.matrix_results = matrix_results
+            st.session_state.matrix_equity_curves = matrix_equity_curves
+            st.session_state.matrix_raw_res = matrix_raw_res
+
+    saved_matrix_results = st.session_state.get("matrix_results", [])
+    saved_equity_curves = st.session_state.get("matrix_equity_curves", {})
+    saved_raw_res = st.session_state.get("matrix_raw_res", {})
+
+    if saved_matrix_results:
+        st.success("✅ Multi-Horizon Analysis Complete (100% Accounting for Brokerage, STT, GST, DP Charges & 20% STCG Tax)!")
+        st.markdown("### 🏆 Tax & Charges Adjusted Performance Summary")
+        st.dataframe(pd.DataFrame(saved_matrix_results), use_container_width=True)
+        st.caption("ℹ️ **Accounting Breakdown**: `Net Value (Post-Tax & Charges)` = `Gross Value (Pre-Charges)` − `Charges Paid (STT/GST/DP)` − `Tax Paid (20% STCG)`. All statutory charges are deducted live on each trade fill.")
+
+        st.markdown("---")
+        st.markdown("### 📈 Multi-Horizon Visual Analytics & Equity Curves")
+
+        chart_tab1, chart_tab2, chart_tab3 = st.tabs(
+            [
+                "📈 Multi-Horizon Equity Overlay",
+                "🔍 Single Horizon Deep-Dive (Equity & Drawdown)",
+                "📊 Final Capital & CAGR Comparisons",
+            ]
+        )
+
+        with chart_tab1:
+            st.markdown("#### 🚀 Compounding Trajectories Across Horizons (₹)")
+            fig_overlay = go.Figure()
+            colors = ["#00E676", "#2196F3", "#FF9800", "#E91E63", "#9C27B0"]
+
+            for (lbl, eq_df), col in zip(saved_equity_curves.items(), colors):
+                if eq_df is not None and not eq_df.empty:
+                    fig_overlay.add_trace(
+                        go.Scatter(
+                            x=eq_df.index,
+                            y=eq_df["portfolio_value"],
+                            mode="lines",
+                            name=lbl,
+                            line=dict(color=col, width=2.2),
+                            hovertemplate="%{x|%Y-%m-%d}<br><b>%{y:₹,.2f}</b><extra>" + lbl + "</extra>",
+                        )
+                    )
+
+            fig_overlay.update_layout(
+                template="plotly_dark",
+                height=480,
+                margin=dict(l=20, r=20, t=30, b=20),
+                xaxis_title="Date",
+                yaxis_title="Portfolio Value (₹)",
+                hovermode="x unified",
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            )
+            st.plotly_chart(fig_overlay, use_container_width=True)
+
+        with chart_tab2:
+            selected_horizon = st.selectbox(
+                "Select Time Horizon to Inspect:",
+                list(saved_equity_curves.keys()),
+                index=0,
+                key="horizon_chart_select",
+            )
+            sel_df = saved_equity_curves.get(selected_horizon)
+            sel_res = saved_raw_res.get(selected_horizon, {})
+
+            if sel_df is not None and not sel_df.empty:
+                m_c1, m_c2, m_c3, m_c4, m_c5 = st.columns(5)
+                m_c1.metric("Net Final Value", f"₹{sel_res.get('net_final_value_after_tax', 0):,.2f}")
+                m_c2.metric("Net CAGR (Post-Tax)", f"{sel_res.get('cagr_pct', 0):.2f}%")
+                m_c3.metric("Max Drawdown", f"{sel_res.get('max_drawdown_pct', 0):.2f}%")
+                m_c4.metric("Win Rate", f"{sel_res.get('win_rate_pct', 0):.1f}%")
+                m_c5.metric("Profit Factor", f"{sel_res.get('profit_factor', 0):.2f}")
+
+                rolling_max = sel_df["portfolio_value"].cummax()
+                drawdown_series = (sel_df["portfolio_value"] - rolling_max) / rolling_max * 100.0
+
+                fig_deep = make_subplots(
+                    rows=2,
+                    cols=1,
+                    shared_xaxes=True,
+                    vertical_spacing=0.08,
+                    row_heights=[0.7, 0.3],
+                    subplot_titles=(f"Tax-Adjusted Equity Curve: {selected_horizon}", "Underwater Drawdown (%)"),
+                )
+
+                fig_deep.add_trace(
+                    go.Scatter(
+                        x=sel_df.index,
+                        y=sel_df["portfolio_value"],
+                        mode="lines",
+                        name="Portfolio Value (₹)",
+                        line=dict(color="#00E676", width=2.5),
+                        fill="tozeroy",
+                        fillcolor="rgba(0, 230, 118, 0.12)",
+                        hovertemplate="%{x|%Y-%m-%d}<br>Value: <b>%{y:₹,.2f}</b><extra></extra>",
+                    ),
+                    row=1,
+                    col=1,
+                )
+
+                fig_deep.add_trace(
+                    go.Scatter(
+                        x=sel_df.index,
+                        y=drawdown_series,
+                        mode="lines",
+                        name="Drawdown (%)",
+                        line=dict(color="#FF5252", width=1.5),
+                        fill="tozeroy",
+                        fillcolor="rgba(255, 82, 82, 0.2)",
+                        hovertemplate="%{x|%Y-%m-%d}<br>Drawdown: <b>%{y:.2f}%</b><extra></extra>",
+                    ),
+                    row=2,
+                    col=1,
+                )
+
+                fig_deep.update_layout(
+                    template="plotly_dark",
+                    height=520,
+                    margin=dict(l=20, r=20, t=40, b=20),
+                    showlegend=False,
+                    hovermode="x unified",
+                )
+                fig_deep.update_yaxes(title_text="Portfolio Value (₹)", row=1, col=1)
+                fig_deep.update_yaxes(title_text="Drawdown (%)", row=2, col=1)
+                fig_deep.update_xaxes(title_text="Date", row=2, col=1)
+
+                st.plotly_chart(fig_deep, use_container_width=True)
+
+        with chart_tab3:
+            comp_c1, comp_c2 = st.columns(2)
+            horizons = [r["Time Horizon"] for r in saved_matrix_results]
+            short_labels = [
+                h.replace("Last ", "").replace(" Years", "Y").replace(" Year", "Y").replace("+", "+").replace("2026", "26").replace("2021", "21").replace("2016", "16").replace("2011", "11").replace("2006", "06").replace("2000", "00")
+                for h in horizons
+            ]
+            net_vals = [saved_raw_res[h]["net_final_value_after_tax"] for h in horizons if h in saved_raw_res]
+            net_cagrs = [saved_raw_res[h]["cagr_pct"] for h in horizons if h in saved_raw_res]
+            gross_cagrs = [saved_raw_res[h]["gross_cagr_pct"] for h in horizons if h in saved_raw_res]
+
+            max_net_val = max(net_vals) if net_vals else 100000.0
+            max_cagr_val = max(gross_cagrs + net_cagrs) if (gross_cagrs or net_cagrs) else 50.0
+
+            with comp_c1:
+                fig_bar_val = go.Figure()
+                fig_bar_val.add_trace(
+                    go.Bar(
+                        x=short_labels,
+                        y=net_vals,
+                        name="Net Final Value (₹)",
+                        marker_color="#00C853",
+                        text=[f"₹{v:,.0f}" for v in net_vals],
+                        textposition="outside",
+                        cliponaxis=False,
+                        textfont=dict(size=12, color="#FFFFFF", family="Arial Black"),
+                        hovertemplate="<b>%{x}</b><br>Net Value: ₹%{y:,.2f}<extra></extra>",
+                    )
+                )
+                fig_bar_val.update_layout(
+                    template="plotly_dark",
+                    title="💰 Net Compounded Wealth by Horizon (₹)",
+                    height=460,
+                    margin=dict(l=30, r=30, t=65, b=40),
+                    yaxis=dict(
+                        title="Net Final Value (₹)",
+                        range=[0, max_net_val * 1.22],
+                        automargin=True,
+                    ),
+                    xaxis=dict(tickfont=dict(size=12, color="#E2E8F0")),
+                )
+                st.plotly_chart(fig_bar_val, use_container_width=True)
+
+            with comp_c2:
+                fig_bar_cagr = go.Figure()
+                fig_bar_cagr.add_trace(
+                    go.Bar(
+                        x=short_labels,
+                        y=gross_cagrs,
+                        name="Gross CAGR (%)",
+                        marker_color="#2196F3",
+                        text=[f"{c:.1f}%" for c in gross_cagrs],
+                        textposition="outside",
+                        cliponaxis=False,
+                        textfont=dict(size=11, color="#90CAF9"),
+                        hovertemplate="<b>%{x}</b><br>Gross CAGR: %{y:.2f}%<extra></extra>",
+                    )
+                )
+                fig_bar_cagr.add_trace(
+                    go.Bar(
+                        x=short_labels,
+                        y=net_cagrs,
+                        name="Net CAGR Post-Tax (%)",
+                        marker_color="#00E676",
+                        text=[f"{c:.1f}%" for c in net_cagrs],
+                        textposition="outside",
+                        cliponaxis=False,
+                        textfont=dict(size=11, color="#B9F6CA"),
+                        hovertemplate="<b>%{x}</b><br>Net CAGR: %{y:.2f}%<extra></extra>",
+                    )
+                )
+                fig_bar_cagr.update_layout(
+                    template="plotly_dark",
+                    title="📊 Gross vs Post-Tax Net CAGR (%)",
+                    height=460,
+                    margin=dict(l=30, r=30, t=65, b=40),
+                    barmode="group",
+                    yaxis=dict(
+                        title="CAGR (%)",
+                        range=[0, max_cagr_val * 1.25],
+                        automargin=True,
+                    ),
+                    xaxis=dict(tickfont=dict(size=12, color="#E2E8F0")),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                )
+                st.plotly_chart(fig_bar_cagr, use_container_width=True)
 
 
 # ==============================================================================
