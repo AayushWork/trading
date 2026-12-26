@@ -119,9 +119,9 @@ class HistoricalDataManager:
         if not df.empty:
             cached_max = df.index.max()
 
-            # Only query delta if cached data is older than 4 calendar days (prevents weekend/holiday rate limit churn)
+            # Only query delta if cached data is older than 7 calendar days (prevents weekend/holiday rate limit churn)
             days_behind = (req_end.date() - cached_max.date()).days
-            if days_behind >= 4:
+            if days_behind >= 7:
                 try:
                     delta_start = cached_max - timedelta(days=1)
                     delta_df = self._download_yf_range(ticker, clean_sym, delta_start, req_end + timedelta(days=1))
@@ -129,14 +129,20 @@ class HistoricalDataManager:
                         delta_df.index = pd.to_datetime(delta_df.index)
                         if delta_df.index.tz is not None:
                             delta_df.index = delta_df.index.tz_localize(None)
-                        combined = pd.concat([df, delta_df])
-                        combined = combined[~combined.index.duplicated(keep="last")].sort_index()
-                        df = combined
-                        if use_cache:
-                            try:
-                                df.to_csv(cache_file)
-                            except Exception:
-                                pass
+                        # Sanity check: Ensure delta close is not an absurd scale mismatch (>3x or <0.35x)
+                        last_cached_close = float(df["close"].iloc[-1])
+                        first_delta_close = float(delta_df["close"].iloc[0])
+                        if last_cached_close > 0 and (first_delta_close / last_cached_close < 0.35 or first_delta_close / last_cached_close > 3.0):
+                            logger.warning(f"Discarding corrupt delta for {clean_sym}: cached close={last_cached_close}, delta close={first_delta_close}")
+                        else:
+                            combined = pd.concat([df, delta_df])
+                            combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+                            df = combined
+                            if use_cache:
+                                try:
+                                    df.to_csv(cache_file)
+                                except Exception:
+                                    pass
                 except Exception as e:
                     logger.debug(f"Delta fetch exception for {clean_sym}: {e}")
 
