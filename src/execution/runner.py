@@ -56,6 +56,9 @@ class AutonomousTradingAgent:
             paper_broker=self.paper_broker,
             product="CNC",
         )
+        self.data_mgr = HistoricalDataManager()
+        self.screener = StockScreener(data_manager=self.data_mgr, strategy=self.strategy)
+        self.activity_logs: List[Dict[str, Any]] = []
 
     def set_capital(self, amount: float, max_positions: Optional[int] = None, reset_cash: bool = False):
         """Synchronizes capital and sizing across runner, broker, and risk manager."""
@@ -87,9 +90,6 @@ class AutonomousTradingAgent:
         elif order and order.get("status") == "REJECTED":
             self.log_activity(f"Order Rejected for {signal.symbol}: {order.get('reason', 'Risk/Slot limit')}", level="WARNING")
         return None
-        self.data_mgr = HistoricalDataManager()
-        self.screener = StockScreener(data_manager=self.data_mgr, strategy=self.strategy)
-        self.activity_logs: List[Dict[str, Any]] = []
 
     def log_activity(self, message: str, level: str = "INFO"):
         entry = {

@@ -242,5 +242,6 @@ class Backtester:
             "profit_factor": round(profit_factor, 2),
             "open_positions": len(self.broker.positions),
             "equity_df": eq_df,
+            "equity_curve": self.equity_curve,
             "trades_list": trades,
         }

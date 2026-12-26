@@ -38,6 +38,43 @@ st.markdown(
     "Automated daily trading using **Zerodha Kite Connect API & Cloud GTT Stop-Losses** with the **US Investing Champions Playbook (Minervini VCP / Qullamaggie High Tight Flags)**."
 )
 
+# Custom CSS for Large, Prominent Button-Like Navigation Tabs
+st.markdown(
+    """
+    <style>
+    div[data-baseweb="tab-list"] {
+        gap: 12px;
+        background-color: #0E1117;
+        padding: 10px 14px;
+        border-radius: 12px;
+        border: 1px solid #1F2430;
+        margin-bottom: 1.2rem;
+    }
+    div[data-baseweb="tab"] {
+        font-size: 1.15rem !important;
+        font-weight: 700 !important;
+        padding: 12px 22px !important;
+        border-radius: 10px !important;
+        background-color: #1A1F2C !important;
+        color: #C2CBD8 !important;
+        border: 1px solid #2D3446 !important;
+        transition: all 0.2s ease-in-out;
+    }
+    div[data-baseweb="tab"]:hover {
+        background-color: #2D3446 !important;
+        color: #FFFFFF !important;
+    }
+    div[data-baseweb="tab"][aria-selected="true"] {
+        background-color: #FF5722 !important;
+        color: #FFFFFF !important;
+        border-color: #FF7043 !important;
+        box-shadow: 0 4px 14px rgba(255, 87, 34, 0.45);
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 # ------------------------------------------------------------------------------
 # Sidebar: Strategy & Market Universe Controls
 # ------------------------------------------------------------------------------
@@ -209,41 +246,47 @@ with tab_trading:
     open_pos_count = len(agent.paper_broker.positions) if agent.mode == "paper" else 0
     acc4.metric("Occupied Slots", f"{open_pos_count} / {trade_max_positions}")
 
-    # Morning Session Authentication (For Live Mode)
-    if agent.mode == "live":
-        st.markdown("##### 🔐 Kite Connect Daily Session")
-        auth_status = agent.initialize_auth()
-        col_auth1, col_auth2 = st.columns([2, 1])
+    # Morning Session Authentication (Always visible for clarity & 1-click morning login)
+    st.markdown("##### 🔐 Zerodha Kite Connect Morning Session Status")
+    auth_status = agent.initialize_auth()
+    col_auth1, col_auth2 = st.columns([2, 1])
 
-        with col_auth1:
-            if auth_status.get("authenticated"):
-                st.success("✅ **Kite Connect Authenticated for Today!** Daily access token is valid and active.")
-            else:
-                login_url = auth_status.get("login_url", "#")
-                st.warning("⚠️ **New Daily Login Required**: Complete morning authentication via Zerodha's official portal.")
-                agent.auth_mgr.start_callback_listener(port=5000)
-                st.markdown(
-                    f"""
-                    <a href="{login_url}" target="_blank">
-                        <button style="background-color:#FF5722; color:white; padding:10px 24px; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">
-                            🔗 1-Click Login to Zerodha Kite (Official Portal)
-                        </button>
-                    </a>
-                    """,
-                    unsafe_allow_html=True,
-                )
+    with col_auth1:
+        if auth_status.get("authenticated"):
+            st.success("🟢 **Zerodha Kite Connect Authenticated for Today!** Daily OAuth session token is active and valid.")
+        else:
+            login_url = auth_status.get("login_url", "#")
+            st.warning("⚠️ **Morning Daily Login Required**: Click below to login via official Zerodha portal.")
+            agent.auth_mgr.start_callback_listener(port=5000)
+            st.markdown(
+                f"""
+                <a href="{login_url}" target="_blank">
+                    <button style="background-color:#FF5722; color:white; padding:10px 24px; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">
+                        🔗 1-Click Login to Zerodha Kite (Official Portal)
+                    </button>
+                </a>
+                <p style="font-size:0.85em; color:#888; margin-top:8px;">
+                    Enter your Zerodha password & OTP directly on Zerodha.com. Our local receiver will automatically catch the token!
+                </p>
+                """,
+                unsafe_allow_html=True,
+            )
 
-        with col_auth2:
-            if not auth_status.get("authenticated"):
-                req_token_input = st.text_input("Or Paste Request Token manually:", placeholder="e.g. 8k3j4n2...")
-                if st.button("Submit Token"):
-                    if req_token_input:
-                        res = agent.authenticate_with_request_token(req_token_input.strip())
-                        if res.get("success"):
-                            st.success("✅ Authenticated!")
-                            st.rerun()
-                        else:
-                            st.error(f"❌ Failed: {res.get('error')}")
+    with col_auth2:
+        if not auth_status.get("authenticated"):
+            req_token_input = st.text_input("Or Paste Request Token manually:", placeholder="e.g. 8k3j4n2...")
+            if st.button("Submit Token"):
+                if req_token_input:
+                    res = agent.authenticate_with_request_token(req_token_input.strip())
+                    if res.get("success"):
+                        st.success("✅ Authenticated!")
+                        st.rerun()
+                    else:
+                        st.error(f"❌ Failed: {res.get('error')}")
+        else:
+            st.caption(f"Connected User ID: **{account.get('user_id', 'Kite User')}**")
+            if st.button("🔄 Re-check Auth Status"):
+                st.rerun()
 
     st.markdown("---")
 
@@ -362,8 +405,9 @@ with tab_trading:
 
     # 6. Real-Time Bot Audit Log
     st.markdown("#### 📜 Bot Activity & Execution Audit Log")
-    if agent.activity_logs:
-        log_df = pd.DataFrame(agent.activity_logs[::-1])
+    logs = getattr(agent, "activity_logs", [])
+    if logs:
+        log_df = pd.DataFrame(logs[::-1])
         st.dataframe(log_df, use_container_width=True)
     else:
         st.caption("No activity logged yet today.")
@@ -530,12 +574,35 @@ with tab_backtest:
                 m5.metric("Profit Factor", f"{results['profit_factor']:.2f}")
 
                 # Equity Curve
-                eq_df = pd.DataFrame(results["equity_curve"])
-                if not eq_df.empty:
+                eq_df = results.get("equity_df")
+                if eq_df is None or eq_df.empty:
+                    eq_list = results.get("equity_curve", [])
+                    if eq_list:
+                        eq_df = pd.DataFrame(eq_list)
+                        if "date" in eq_df.columns:
+                            eq_df.set_index("date", inplace=True)
+
+                if eq_df is not None and not eq_df.empty:
                     st.markdown("### 📈 Tax-Adjusted Equity Curve")
                     fig = go.Figure()
-                    fig.add_trace(go.Scatter(x=eq_df["timestamp"], y=eq_df["portfolio_value"], mode="lines", name="Portfolio Value (₹)", line=dict(color="#00E676", width=2)))
-                    fig.update_layout(template="plotly_dark", height=450, margin=dict(l=20, r=20, t=30, b=20))
+                    fig.add_trace(
+                        go.Scatter(
+                            x=eq_df.index,
+                            y=eq_df["portfolio_value"],
+                            mode="lines",
+                            name="Portfolio Value (₹)",
+                            line=dict(color="#00E676", width=2.5),
+                            fill="tozeroy",
+                            fillcolor="rgba(0, 230, 118, 0.1)",
+                        )
+                    )
+                    fig.update_layout(
+                        template="plotly_dark",
+                        height=450,
+                        margin=dict(l=20, r=20, t=30, b=20),
+                        xaxis_title="Date",
+                        yaxis_title="Portfolio Value (₹)",
+                    )
                     st.plotly_chart(fig, use_container_width=True)
 
                 # Trade Logs
