@@ -203,9 +203,10 @@ class Backtester:
             start_dt = eq_df.index[0]
             end_dt = eq_df.index[-1]
             years = max((end_dt - start_dt).days / 365.25, 0.1)
+            gross_val_pre_charges = final_portfolio_value + self.total_charges_paid
 
-            if final_portfolio_value > 0:
-                gross_cagr_pct = (((final_portfolio_value / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
+            if gross_val_pre_charges > 0:
+                gross_cagr_pct = (((gross_val_pre_charges / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
 
             if net_portfolio_value_after_tax > 0:
                 net_cagr_pct = (((net_portfolio_value_after_tax / self.initial_capital) ** (1.0 / years)) - 1.0) * 100.0
@@ -222,6 +223,7 @@ class Backtester:
 
         return {
             "initial_capital": self.initial_capital,
+            "gross_portfolio_value_pre_charges": round(final_portfolio_value + self.total_charges_paid, 2),
             "final_portfolio_value": round(final_portfolio_value, 2),
             "total_charges_paid": round(self.total_charges_paid, 2),
             "tax_paid": round(tax_paid, 2),

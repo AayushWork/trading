@@ -30,10 +30,22 @@ def test_backtester_runs_and_produces_metrics():
     assert "total_net_return_pct" in report
     assert "total_charges_paid" in report
     assert "tax_paid" in report
+    assert "gross_portfolio_value_pre_charges" in report
     assert "gross_cagr_pct" in report
     assert "cagr_pct" in report
     assert "win_rate_pct" in report
     assert "final_portfolio_value" in report
+    assert "net_final_value_after_tax" in report
+
+    # Accounting consistency check
+    pre_charges_gross = report["gross_portfolio_value_pre_charges"]
+    charges = report["total_charges_paid"]
+    pre_tax_net = report["final_portfolio_value"]
+    tax = report["tax_paid"]
+    post_tax_net = report["net_final_value_after_tax"]
+
+    assert pytest.approx(pre_charges_gross - charges, 0.01) == pre_tax_net
+    assert pytest.approx(pre_tax_net - tax, 0.01) == post_tax_net
 
 
 def test_backtester_multi_symbol_speed():

@@ -112,54 +112,117 @@ st.markdown(
         visibility: hidden !important;
     }
 
-    /* Blue Watchlist Scan Button */
-    .scan-blue-btn button,
-    div[data-testid="stButton"] button:has(p:contains("Scan")) {
-        background: linear-gradient(135deg, #1976D2 0%, #1565C0 100%) !important;
+    /* Blue Watchlist Scan Button (Large & Prominent) */
+    div[data-testid="stElementContainer"]:has(.scan-blue-marker) + div[data-testid="stElementContainer"] button,
+    .scan-blue-btn button {
+        background: linear-gradient(135deg, #1E88E5 0%, #1565C0 100%) !important;
         background-color: #1976D2 !important;
         color: #FFFFFF !important;
         border: 1px solid #2196F3 !important;
+        font-size: 1.15rem !important;
         font-weight: 700 !important;
-        border-radius: 8px !important;
-        box-shadow: 0 2px 10px rgba(25, 118, 210, 0.35) !important;
+        padding: 12px 32px !important;
+        min-height: 50px !important;
+        border-radius: 10px !important;
+        box-shadow: 0 4px 14px rgba(25, 118, 210, 0.4) !important;
         transition: all 0.2s ease-in-out !important;
+        cursor: pointer !important;
     }
-    .scan-blue-btn button:hover,
-    div[data-testid="stButton"] button:has(p:contains("Scan")):hover {
+    div[data-testid="stElementContainer"]:has(.scan-blue-marker) + div[data-testid="stElementContainer"] button:hover,
+    .scan-blue-btn button:hover {
+        background: linear-gradient(135deg, #2196F3 0%, #1976D2 100%) !important;
         background-color: #2196F3 !important;
         border-color: #64B5F6 !important;
         color: #FFFFFF !important;
-        transform: translateY(-1px) !important;
-        box-shadow: 0 4px 14px rgba(33, 150, 243, 0.5) !important;
+        transform: translateY(-2px) !important;
+        box-shadow: 0 6px 18px rgba(33, 150, 243, 0.55) !important;
+    }
+    div[data-testid="stElementContainer"]:has(.scan-blue-marker) + div[data-testid="stElementContainer"] button p,
+    div[data-testid="stElementContainer"]:has(.scan-blue-marker) + div[data-testid="stElementContainer"] button span,
+    div[data-testid="stElementContainer"]:has(.scan-blue-marker) + div[data-testid="stElementContainer"] button div,
+    .scan-blue-btn button p, .scan-blue-btn button span {
+        font-size: 1.15rem !important;
+        font-weight: 700 !important;
+        color: #FFFFFF !important;
     }
 
-    /* Green Buy Action Buttons */
-    .buy-green-btn button,
-    div[data-testid="stButton"] button:has(p:contains("Buy")) {
+    /* Master 1-Click Buy Large Green Button */
+    div[data-testid="stElementContainer"]:has(.buy-green-large-marker) + div[data-testid="stElementContainer"] button,
+    .buy-green-large-btn button {
         background: linear-gradient(135deg, #00C853 0%, #009624 100%) !important;
         background-color: #00C853 !important;
         color: #FFFFFF !important;
         border: 1px solid #00E676 !important;
+        font-size: 1.15rem !important;
         font-weight: 700 !important;
-        border-radius: 8px !important;
-        box-shadow: 0 2px 10px rgba(0, 200, 83, 0.35) !important;
+        padding: 12px 32px !important;
+        min-height: 50px !important;
+        border-radius: 10px !important;
+        box-shadow: 0 4px 14px rgba(0, 200, 83, 0.4) !important;
         transition: all 0.2s ease-in-out !important;
+        cursor: pointer !important;
     }
-    .buy-green-btn button:hover,
-    div[data-testid="stButton"] button:has(p:contains("Buy")):hover {
+    div[data-testid="stElementContainer"]:has(.buy-green-large-marker) + div[data-testid="stElementContainer"] button:hover,
+    .buy-green-large-btn button:hover {
+        background: linear-gradient(135deg, #00E676 0%, #00C853 100%) !important;
+        background-color: #00E676 !important;
+        border-color: #B9F6CA !important;
+        color: #FFFFFF !important;
+        transform: translateY(-2px) !important;
+        box-shadow: 0 6px 18px rgba(0, 230, 118, 0.55) !important;
+    }
+    div[data-testid="stElementContainer"]:has(.buy-green-large-marker) + div[data-testid="stElementContainer"] button p,
+    div[data-testid="stElementContainer"]:has(.buy-green-large-marker) + div[data-testid="stElementContainer"] button span,
+    div[data-testid="stElementContainer"]:has(.buy-green-large-marker) + div[data-testid="stElementContainer"] button div,
+    .buy-green-large-btn button p, .buy-green-large-btn button span {
+        font-size: 1.15rem !important;
+        font-weight: 700 !important;
+        color: #FFFFFF !important;
+    }
+
+    /* Individual Candidate Row Buy Green Buttons */
+    div[data-testid="stElementContainer"]:has(.buy-green-row-marker) + div[data-testid="stElementContainer"] button,
+    .buy-green-btn button {
+        background: linear-gradient(135deg, #00C853 0%, #009624 100%) !important;
+        background-color: #00C853 !important;
+        color: #FFFFFF !important;
+        border: 1px solid #00E676 !important;
+        font-size: 1.0rem !important;
+        font-weight: 700 !important;
+        padding: 8px 16px !important;
+        min-height: 38px !important;
+        border-radius: 8px !important;
+        box-shadow: 0 2px 8px rgba(0, 200, 83, 0.35) !important;
+        transition: all 0.2s ease-in-out !important;
+        cursor: pointer !important;
+        white-space: nowrap !important;
+    }
+    div[data-testid="stElementContainer"]:has(.buy-green-row-marker) + div[data-testid="stElementContainer"] button:hover,
+    .buy-green-btn button:hover {
+        background: linear-gradient(135deg, #00E676 0%, #00C853 100%) !important;
         background-color: #00E676 !important;
         border-color: #B9F6CA !important;
         color: #FFFFFF !important;
         transform: translateY(-1px) !important;
-        box-shadow: 0 4px 14px rgba(0, 230, 118, 0.5) !important;
+        box-shadow: 0 4px 12px rgba(0, 230, 118, 0.5) !important;
     }
+    div[data-testid="stElementContainer"]:has(.buy-green-row-marker) + div[data-testid="stElementContainer"] button p,
+    div[data-testid="stElementContainer"]:has(.buy-green-row-marker) + div[data-testid="stElementContainer"] button span,
+    div[data-testid="stElementContainer"]:has(.buy-green-row-marker) + div[data-testid="stElementContainer"] button div,
     .buy-green-btn button p, .buy-green-btn button span {
-        color: #FFFFFF !important;
+        font-size: 1.0rem !important;
         font-weight: 700 !important;
+        color: #FFFFFF !important;
     }
-    .scan-blue-btn button p, .scan-blue-btn button span {
-        color: #FFFFFF !important;
+
+    /* Candidate Table Header */
+    .table-hdr {
+        font-size: 1.02rem !important;
         font-weight: 700 !important;
+        color: #94A3B8 !important;
+        text-transform: uppercase !important;
+        letter-spacing: 0.5px !important;
+        padding: 2px 0 !important;
     }
     </style>
     """,
@@ -387,9 +450,9 @@ with tab_trading:
     st.markdown("#### 5️⃣ Watchlist Scan & Buy Order Confirmation")
     st.caption("Step 1: Scan your universe for breakout candidates. Step 2: Review sized orders and approve execution with 1 click.")
 
-    scan_btn_col1, scan_btn_col2 = st.columns([1, 3])
+    scan_btn_col1, scan_btn_col2 = st.columns([1.5, 3])
     with scan_btn_col1:
-        st.markdown('<div class="scan-blue-btn">', unsafe_allow_html=True)
+        st.markdown('<span class="scan-blue-marker" style="display:none;"></span><div class="scan-blue-btn">', unsafe_allow_html=True)
         if st.button("🔍 Run Watchlist Scan", key="scan_watchlist_btn"):
             with st.spinner(f"Scanning {len(active_default_symbols)} stocks for trade setups..."):
                 signals = agent.screener.scan_and_generate_signals(active_default_symbols)
@@ -405,8 +468,8 @@ with tab_trading:
     if candidates:
         st.markdown(f"##### 🎯 Actionable Breakout Setups ({len(candidates)} candidates found)")
 
-        # Master batch execution button
-        st.markdown('<div class="buy-green-btn">', unsafe_allow_html=True)
+        # Master batch execution button (Large Green Button)
+        st.markdown('<span class="buy-green-large-marker" style="display:none;"></span><div class="buy-green-large-btn">', unsafe_allow_html=True)
         if st.button(f"⚡ 1-Click Buy Top {min(len(candidates), trade_max_positions)} Setups ({agent.mode.upper()})", key="batch_buy_setups_btn"):
             executed = 0
             for sig in candidates[:trade_max_positions]:
@@ -419,25 +482,27 @@ with tab_trading:
                 st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
-        # Sleek, compact candidate table header with normalized font sizes
-        hdr1, hdr2, hdr3, hdr4, hdr5, hdr6 = st.columns([1.6, 1.2, 1.2, 1.4, 2.4, 1.2])
-        with hdr1:
-            st.markdown("**Symbol / Ticker**")
-        with hdr2:
-            st.markdown("**Entry (LTP)**")
-        with hdr3:
-            st.markdown("**Cloud GTT SL**")
-        with hdr4:
-            st.markdown("**Sized Order**")
-        with hdr5:
-            st.markdown("**Breakout Pattern**")
-        with hdr6:
-            st.markdown("**Action**")
-        st.markdown("<hr style='margin:4px 0 10px 0; border-color:#2D3446;'/>", unsafe_allow_html=True)
+        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
 
-        # Individual candidate action rows
+        # Sleek, compact candidate table header with normalized font sizes
+        hdr1, hdr2, hdr3, hdr4, hdr5, hdr6 = st.columns([1.6, 1.2, 1.2, 1.4, 2.4, 1.2], vertical_alignment="center")
+        with hdr1:
+            st.markdown("<div class='table-hdr'>Symbol / Ticker</div>", unsafe_allow_html=True)
+        with hdr2:
+            st.markdown("<div class='table-hdr'>Entry (LTP)</div>", unsafe_allow_html=True)
+        with hdr3:
+            st.markdown("<div class='table-hdr'>Cloud GTT SL</div>", unsafe_allow_html=True)
+        with hdr4:
+            st.markdown("<div class='table-hdr'>Sized Order</div>", unsafe_allow_html=True)
+        with hdr5:
+            st.markdown("<div class='table-hdr'>Breakout Pattern</div>", unsafe_allow_html=True)
+        with hdr6:
+            st.markdown("<div class='table-hdr'>Action</div>", unsafe_allow_html=True)
+        st.markdown("<div style='height:1px; background-color:#2D3446; margin:4px 0 6px 0;'></div>", unsafe_allow_html=True)
+
+        # Individual candidate action rows with tight spacing and enlarged typography
         for idx, sig in enumerate(candidates):
-            card1, card2, card3, card4, card5, card6 = st.columns([1.6, 1.2, 1.2, 1.4, 2.4, 1.2])
+            card1, card2, card3, card4, card5, card6 = st.columns([1.6, 1.2, 1.2, 1.4, 2.4, 1.2], vertical_alignment="center")
 
             check = agent.risk_mgr.calculate_position_size(
                 entry_price=sig.entry_price,
@@ -449,17 +514,17 @@ with tab_trading:
             est_cost = check.quantity * sig.entry_price if check.is_allowed else 0.0
 
             with card1:
-                st.markdown(f"**#{idx+1} {sig.symbol}**")
+                st.markdown(f"<div style='font-size:1.12rem; font-weight:700; color:#FFFFFF; padding:2px 0;'>#{idx+1} {sig.symbol}</div>", unsafe_allow_html=True)
             with card2:
-                st.markdown(f"₹{sig.entry_price:,.2f}")
+                st.markdown(f"<div style='font-size:1.08rem; font-weight:600; color:#E2E8F0; padding:2px 0;'>₹{sig.entry_price:,.2f}</div>", unsafe_allow_html=True)
             with card3:
-                st.markdown(f"<span style='color:#FF5252; font-weight:600;'>₹{sig.stop_loss:,.2f}</span>", unsafe_allow_html=True)
+                st.markdown(f"<div style='font-size:1.08rem; font-weight:700; color:#FF5252; padding:2px 0;'>₹{sig.stop_loss:,.2f}</div>", unsafe_allow_html=True)
             with card4:
-                st.markdown(f"**{check.quantity}** shs (₹{est_cost:,.0f})")
+                st.markdown(f"<div style='font-size:1.05rem; font-weight:600; color:#FFFFFF; padding:2px 0;'><span style='color:#00E676; font-weight:700;'>{check.quantity}</span> shs <span style='font-size:0.92rem; color:#A0AEC0;'>(₹{est_cost:,.0f})</span></div>", unsafe_allow_html=True)
             with card5:
-                st.caption(sig.reason)
+                st.markdown(f"<div style='font-size:0.98rem; font-weight:500; color:#C2CBD8; line-height:1.35; padding:2px 0;'>{sig.reason}</div>", unsafe_allow_html=True)
             with card6:
-                st.markdown('<div class="buy-green-btn">', unsafe_allow_html=True)
+                st.markdown('<span class="buy-green-row-marker" style="display:none;"></span><div class="buy-green-btn">', unsafe_allow_html=True)
                 if st.button(f"🛒 Buy {sig.symbol}", key=f"buy_btn_{sig.symbol}_{idx}"):
                     res = agent.execute_single_signal(sig)
                     if res:
@@ -469,7 +534,7 @@ with tab_trading:
                         st.warning(f"⚠️ Sizing limit reached.")
                 st.markdown('</div>', unsafe_allow_html=True)
 
-            st.markdown("<hr style='margin:4px 0; border-color:#1F2430;'/>", unsafe_allow_html=True)
+            st.markdown("<div style='height:1px; background-color:#1A1F2C; margin:3px 0;'></div>", unsafe_allow_html=True)
 
     st.markdown("---")
 
@@ -618,10 +683,11 @@ with tab_matrix:
                             {
                                 "Time Horizon": label,
                                 "Start Capital": f"₹{matrix_capital:,.0f}",
-                                "Gross Value": f"₹{res['final_portfolio_value']:,.2f}",
-                                "Charges Paid": f"₹{res['total_charges_paid']:,.2f}",
-                                "Tax Paid": f"₹{res['tax_paid']:,.2f}",
-                                "Net Value (Post-Tax)": f"₹{res['net_final_value_after_tax']:,.2f}",
+                                "Gross Value (Pre-Charges)": f"₹{res['gross_portfolio_value_pre_charges']:,.2f}",
+                                "Charges Paid (STT/GST/DP)": f"₹{res['total_charges_paid']:,.2f}",
+                                "Net Value (Pre-Tax)": f"₹{res['final_portfolio_value']:,.2f}",
+                                "Tax Paid (20% STCG)": f"₹{res['tax_paid']:,.2f}",
+                                "Net Value (Post-Tax & Charges)": f"₹{res['net_final_value_after_tax']:,.2f}",
                                 "Gross CAGR": f"{res['gross_cagr_pct']:.2f}%",
                                 "Net CAGR (Post-Tax)": f"{res['cagr_pct']:.2f}%",
                                 "Max Drawdown": f"{res['max_drawdown_pct']:.2f}%",
@@ -631,9 +697,10 @@ with tab_matrix:
                         )
 
         if matrix_results:
-            st.success("✅ Multi-Horizon Analysis (Net of Charges & Taxes) Complete!")
+            st.success("✅ Multi-Horizon Analysis Complete (100% Accounting for Brokerage, STT, GST, DP Charges & 20% STCG Tax)!")
             st.markdown("### 🏆 Tax & Charges Adjusted Performance Summary")
             st.dataframe(pd.DataFrame(matrix_results), use_container_width=True)
+            st.caption("ℹ️ **Accounting Breakdown**: `Net Value (Post-Tax & Charges)` = `Gross Value (Pre-Charges)` − `Charges Paid (STT/GST/DP)` − `Tax Paid (20% STCG)`. All statutory charges are deducted live on each trade fill.")
 
 
 # ==============================================================================
