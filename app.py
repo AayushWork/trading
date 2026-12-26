@@ -11,6 +11,7 @@ from src.strategies.ema_momentum import EMAMomentumBreakout
 from src.strategies.fno_momentum import FnODirectionalMomentum
 from src.strategies.relative_strength import RelativeStrengthMomentum
 from src.strategies.pattern_breakout import ChampionshipPatternBreakout
+from src.strategies.adaptive_meta import AdaptiveChampionEngine, MarketRegime
 from src.risk.risk_manager import RiskManager
 from src.backtest.backtester import Backtester
 from src.screener.screener import (
@@ -320,6 +321,29 @@ with tab_trading:
     st.subheader("⚡ Zerodha Execution Terminal & Autonomous Bot Control")
     st.markdown(
         "Manage morning Kite Connect authentication, configure capital allocation, scan watchlists with manual confirmation, and monitor Cloud GTT trailing stops."
+    )
+
+    # 0. Live Broad Market Sentiment & Dynamic Regime Radar
+    regime_info = AdaptiveChampionEngine.classify_market_sentiment()
+    st.markdown(
+        f"""
+        <div style="background-color: #121824; border: 1px solid #1E293B; border-left: 5px solid #00E676; border-radius: 10px; padding: 12px 18px; margin-bottom: 1.2rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                <div>
+                    <span style="font-size: 0.85rem; color: #94A3B8; text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px;">🌐 Automated Market Sentiment Radar</span>
+                    <div style="font-size: 1.15rem; font-weight: 700; color: #FFFFFF; margin-top: 2px;">{regime_info['regime']} (Score: {regime_info['score']}/100)</div>
+                </div>
+                <div style="text-align: right;">
+                    <span style="font-size: 0.85rem; color: #94A3B8; font-weight: 600;">Recommended Engine for Today:</span>
+                    <div style="font-size: 1.05rem; font-weight: 700; color: #00E676;">{regime_info['strategy_recommendation']}</div>
+                </div>
+            </div>
+            <div style="font-size: 0.88rem; color: #C2CBD8; margin-top: 6px;">
+                💡 <b>Dynamic Intelligence:</b> {regime_info['details']}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
     # 1. Morning Session Authentication (Placed at the VERY TOP for instant 1-click morning access)
