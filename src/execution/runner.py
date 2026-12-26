@@ -56,6 +56,37 @@ class AutonomousTradingAgent:
             paper_broker=self.paper_broker,
             product="CNC",
         )
+
+    def set_capital(self, amount: float, max_positions: Optional[int] = None, reset_cash: bool = False):
+        """Synchronizes capital and sizing across runner, broker, and risk manager."""
+        self.initial_capital = amount
+        self.risk_cfg.initial_capital = amount
+        self.risk_mgr.current_capital = amount
+        if max_positions:
+            self.max_positions = max_positions
+            self.risk_cfg.max_open_positions = max_positions
+
+        if reset_cash or (not self.paper_broker.positions and self.paper_broker.cash != amount):
+            self.paper_broker.initial_capital = amount
+            self.paper_broker.cash = amount
+
+    def execute_single_signal(self, signal: Any) -> Optional[Dict[str, Any]]:
+        """Executes a single candidate breakout signal."""
+        self.log_activity(f"Executing Buy Order for {signal.symbol} | Entry: ₹{signal.entry_price:.2f} | SL: ₹{signal.stop_loss:.2f}")
+        order = self.order_mgr.execute_signal(signal)
+        if order and order.get("status") in ("COMPLETE", "SUBMITTED"):
+            self.log_activity(f"Order Success: {signal.symbol} x {order.get('quantity', 0)} shares @ ₹{order.get('price', signal.entry_price):.2f}")
+            return {
+                "symbol": signal.symbol,
+                "action": "BUY",
+                "quantity": order.get("quantity", 0),
+                "price": order.get("price", signal.entry_price),
+                "status": order.get("status", "COMPLETE"),
+                "order_id": order.get("order_id", ""),
+            }
+        elif order and order.get("status") == "REJECTED":
+            self.log_activity(f"Order Rejected for {signal.symbol}: {order.get('reason', 'Risk/Slot limit')}", level="WARNING")
+        return None
         self.data_mgr = HistoricalDataManager()
         self.screener = StockScreener(data_manager=self.data_mgr, strategy=self.strategy)
         self.activity_logs: List[Dict[str, Any]] = []
